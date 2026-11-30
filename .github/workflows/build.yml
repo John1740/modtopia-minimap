@@ -98,5 +98,18 @@ jobs:
             echo "Release already exists; keeping its manually published assets."
             exit 0
           fi
-          gh release create "$RELEASE_TAG" release-assets/*.pkmod release-assets/*.pkmod.sha256 \
-            --verify-tag --prerelease --title "Minimap $RELEASE_TAG" --notes-file CHANGELOG.md
+          mapfile -d '' packages < <(find release-assets -type f -name '*.pkmod' -print0)
+          if [ "${#packages[@]}" -ne 1 ]; then
+            echo "Expected exactly one combined .pkmod; found ${#packages[@]}."
+            exit 1
+          fi
+          package="${packages[0]}"
+          checksum="$package.sha256"
+          test -f "$checksum"
+          (cd "$(dirname "$package")" && sha256sum --check "$(basename "$checksum")")
+          cp CHANGELOG.md release-notes.md
+          printf '\n## SHA-256\n\n```text\n' >> release-notes.md
+          cat "$checksum" >> release-notes.md
+          printf '```\n' >> release-notes.md
+          gh release create "$RELEASE_TAG" "$package" "$checksum" \
+            --verify-tag --prerelease --title "Minimap $RELEASE_TAG" --notes-file release-notes.md
