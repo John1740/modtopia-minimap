@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.1
+
+- Remove the macOS build; the combined package now supports Windows x64 and Linux x64.
+
+- Fix intermittent icon flickering during gameplay, including split-screen and Link Play.
+- Link Play tested on Pokopia Native 1.6.7 on Windows, including the other player's marker.
+
 ## 0.1.0
 
 First public tester package, named **Minimap** and credited to **John**.

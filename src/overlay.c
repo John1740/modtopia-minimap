@@ -42,7 +42,7 @@ static struct {
     MtMod *mod;
     uint64_t base, widget, layout, texture, renderer, anim;
     uint64_t frame, last_refresh, failures;
-    uint64_t composition_errors, last_injection, last_update;
+    uint64_t composition_errors;
     DrawOrder draw_order[2];
     uint64_t order_errors;
     uint32_t widget_state;
@@ -782,8 +782,8 @@ void overlay_update(uint64_t widget) {
     if (injecting) return;
     if (!enter()) return;
     if (!state.valid || widget != state.widget) { leave(); return; }
-    if (state.last_update == state.frame) { leave(); return; }
-    state.last_update = state.frame;
+    /* Match native game updates, which can occur more than once per host
+       frame. The thread-local injecting guard prevents recursive assembly. */
 
     restore();
     state.ready = context_ready();
@@ -792,11 +792,10 @@ void overlay_update(uint64_t widget) {
     if (!rd(widget + 0xa4, &state.widget_state, 4)) { leave(); return; }
     /* Native states 2/3 already run the complete assembly routine. States
        0/4/5 do not; add its drawing work there without changing the state. */
-    bool add = state.active && state.last_injection != state.frame &&
+    bool add = state.active &&
                (state.widget_state == 0 || state.widget_state == 4 || state.widget_state == 5);
     if (!add) { leave(); return; }
     prepare_composition();
-    state.last_injection = state.frame;
     const MtHost *host = state.host;
     uint64_t function = state.base + 0xf63580;
     leave();

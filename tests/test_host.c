@@ -155,6 +155,7 @@ static int call_guest(uint64_t a, MtCall *regs) {
     assert(mem_read(HEAP + 0x118000 + 275, &alpha, 1) == MT_OK && alpha == 255);
     assert(mem_read(HEAP + 0x119000 + 275, &alpha, 1) == MT_OK && alpha == 255);
     invoke("minimap_compose", regs->x[0], 0); /* Exercise re-entry without holding the plugin lock. */
+    invoke("minimap_update", regs->x[0], 0); /* Recursive assembly must still be suppressed. */
     return MT_OK;
 }
 static uint64_t reg_get(MtHookCtx *ctx, int reg) { assert(reg >= 0 && reg < 34); return ctx->regs[reg]; }
@@ -324,17 +325,17 @@ static void overlay_scenario(void) {
     assert(*(uint32_t *)mapped(widget + 0xa4, 4) == 0);
     step(191, false); assert(byte_at(alpha) == 255); /* No global restore gap. */
     invoke("minimap_update", widget, 0); invoke("minimap_update", widget, 0);
-    assert(guest_calls == 2 && byte_at(alpha) == 255); /* No duplicate injected pass. */
+    assert(guest_calls == 3 && byte_at(alpha) == 255); /* Both updates generate icons, even with the same host-frame number. */
     u32(widget + 0xa4, 3); step(192, false); invoke("minimap_update", widget, 0);
-    assert(guest_calls == 2);
-    invoke("minimap_compose", widget, 0); assert(byte_at(alpha) == 255 && guest_calls == 2);
+    assert(guest_calls == 3);
+    invoke("minimap_compose", widget, 0); assert(byte_at(alpha) == 255 && guest_calls == 3);
     toggle_now = true; step(193, false); assert(byte_at(alpha) == 0);
     invoke("minimap_compose", widget, 0); assert(byte_at(alpha) == 0);
     toggle_now = false; step(194, false); toggle_now = true; step(195, false);
-    u32(widget + 0xa4, 0); invoke("minimap_update", widget, 0); assert(guest_calls == 3);
-    show_map = false; step(196, false); invoke("minimap_update", widget, 0); assert(guest_calls == 3);
-    show_map = true; fail_guest = true; step(197, false); invoke("minimap_update", widget, 0); assert(guest_calls == 4);
-    fail_guest = false; step(198, false); invoke("minimap_update", widget, 0); assert(guest_calls == 5);
+    u32(widget + 0xa4, 0); invoke("minimap_update", widget, 0); assert(guest_calls == 4);
+    show_map = false; step(196, false); invoke("minimap_update", widget, 0); assert(guest_calls == 4);
+    show_map = true; fail_guest = true; step(197, false); invoke("minimap_update", widget, 0); assert(guest_calls == 5);
+    fail_guest = false; step(198, false); invoke("minimap_update", widget, 0); assert(guest_calls == 6);
     /* Simulate the engine recomputing opacity after map assembly. Null parents
        must be corrected here even when their own draw callback never runs. */
     for (int i = 0; i < 4; ++i) {

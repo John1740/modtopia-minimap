@@ -1,12 +1,12 @@
 id = "minimap"
 name = "Minimap"
-version = "0.1.0"
+version = "0.1.1"
 authors = ["John"]
 description = "Persistent outdoor minimap with scale, corner placement, and localized region names. No network access."
 license = "MIT"
 loader = ">=0.6.2 <1.0.0"
 game = ["2.0.1"]
-platforms = ["windows-x64", "linux-x64", "macos-arm64"]
+platforms = ["windows-x64", "linux-x64"]
 affects = "visual"
 
 [[settings]]

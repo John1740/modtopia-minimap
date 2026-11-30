@@ -16,15 +16,13 @@ ROOT = Path(__file__).resolve().parent
 TARGETS = {
     "windows-x64": ("x86_64-windows-gnu", "mod.dll"),
     "linux-x64": ("x86_64-linux-gnu.2.31", "mod.so"),
-    "macos-arm64": ("aarch64-macos.11.0", "mod.dylib"),
 }
 
 
 def native_target():
     machine = platform.machine().lower()
     return {("win32", "amd64"): "windows-x64", ("win32", "x86_64"): "windows-x64",
-            ("linux", "x86_64"): "linux-x64", ("darwin", "arm64"): "macos-arm64",
-            ("darwin", "aarch64"): "macos-arm64"}.get((sys.platform, machine))
+            ("linux", "x86_64"): "linux-x64"}.get((sys.platform, machine))
 
 
 def sha256(data):
@@ -39,7 +37,7 @@ def check_binary(binary, target):
     elif target == "linux-x64":
         assert binary[:6] == b"\x7fELF\x02\x01" and struct.unpack_from("<H", binary, 18)[0] == 62
     else:
-        assert struct.unpack_from("<II", binary)[0:2] == (0xfeedfacf, 0x100000c)
+        raise ValueError(f"Unsupported target: {target}")
     assert all(name in binary for name in (b"mod_init", b"modtopia_api_version"))
     assert b"minimap-release-profile.jsonl" not in binary and b"minimap-diagnostics.jsonl" not in binary
     for path in (str(ROOT), ROOT.as_posix()):
@@ -80,8 +78,7 @@ def build_target(zig, target, directory, mod, inputs, skip_tests):
              f"-ffile-prefix-map={ROOT}=.", "-Wall", "-Wextra", "-Werror", "-I", ROOT / "vendor/modtopia/include"]
     libraries = [] if target == "windows-x64" else ["-lm"]
     binary = out / TARGETS[target][1]
-    link_flags = ["-Wl,-install_name,@rpath/mod.dylib"] if target == "macos-arm64" else []
-    run(zig, "cc", *flags, "-shared", ROOT / "src/mod.c", ROOT / "src/overlay.c", *libraries, *link_flags, "-o", binary)
+    run(zig, "cc", *flags, "-shared", ROOT / "src/mod.c", ROOT / "src/overlay.c", *libraries, "-o", binary)
     check_binary(binary.read_bytes(), target)
     tested = False
     if not skip_tests and target == native_target():
@@ -127,7 +124,7 @@ def package(directory, output, source, mod, inputs, require_native_tests=False):
             info.external_attr = 0o100644 << 16
             archive.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED)
     with zipfile.ZipFile(path) as archive:
-        assert len(files) == 7 and set(archive.namelist()) == set(files) and archive.testzip() is None
+        assert len(files) == 6 and set(archive.namelist()) == set(files) and archive.testzip() is None
         assert tomllib.loads(archive.read("mod.toml").decode())["platforms"] == list(TARGETS)
         for target, (_, name) in TARGETS.items():
             assert sha256(archive.read(f"bin/{target}/{name}")) == reports[target]["binary_sha256"]

@@ -15,7 +15,7 @@ def main():
     metadata = json.loads((ROOT / "scripts/toolchain.json").read_text())
     machine = platform.machine().lower()
     arch = "aarch64" if machine in ("arm64", "aarch64") else "x86_64" if machine in ("amd64", "x86_64") else None
-    system = {"win32": "windows", "linux": "linux", "darwin": "macos"}.get(sys.platform)
+    system = {"win32": "windows", "linux": "linux"}.get(sys.platform)
     key = f"{arch}-{system}"
     if key not in metadata["downloads"]:
         raise SystemExit(f"No pinned toolchain for {key}; install Zig {metadata['version']} manually.")

@@ -16,7 +16,8 @@ This is a beta intended for testing.
 | --- | --- |
 | Windows x64 | Compatibility confirmed on Recompia 0.18.0 and Pokopia Native 1.6.7 |
 | Linux x64 | gameplay testing needed |
-| macOS Apple Silicon (ARM64) | gameplay testing needed |
+
+Link Play has also been tested on Pokopia Native 1.6.7 on Windows.
 
 Requires **Modtopia >=0.6.2 and <1.0.0** and the supported **Pokopia 2.0.1**
 game build.
@@ -68,7 +69,7 @@ Or provide `--zig /path/to/zig`. To download the pinned official compiler first,
 run `python scripts/fetch_zig.py`; it prints the executable path after verifying
 the published archive checksum. This optional setup step accesses ziglang.org.
 
-This builds all three binaries and creates one `.pkmod` with its checksum in
+This builds both binaries and creates one `.pkmod` with its checksum in
 `dist/<version>/`. Tests run for the operating system you are building on;
 other platforms need their own testing.
 

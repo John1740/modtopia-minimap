@@ -9,17 +9,17 @@ private diagnostics source is needed to compile it or run synthetic tests.
 - `tests/test_host.c`: synthetic host and fake game-memory scenarios; loads the
   actual native plugin using the platform's library loader.
 - `build.py`: compiler invocation, SDK checksum verification, native tests and
-  the explicit seven-file package allowlist.
+  the explicit six-file package allowlist.
 - `scripts/toolchain.json`: official Zig 0.17.0 download URLs and SHA-256 hashes.
-- `.github/workflows/build.yml`: native Windows/Linux/macOS builds and prereleases.
+- `.github/workflows/build.yml`: native Windows/Linux builds and prereleases.
 
-Run `python build.py` to compile all three platforms and create one `.pkmod`
+Run `python build.py` to compile both platforms and create one `.pkmod`
 in `dist/<version>/`. Native tests run for the matching host; cross-compiled
 libraries still require native and gameplay testing on their own OS.
 
 For CI, `python build.py --target <target>` only compiles/tests that target and
 writes its binary plus validation report under `build/<target>/`. It does not
-produce a separate package. After collecting all three target directories,
+produce a separate package. After collecting both target directories,
 `python build.py --package-only --require-native-tests` validates their source
 and binary hashes, requires matching versions/toolchains and passing native
 tests, and combines them into one package. Omit `--require-native-tests` for a
@@ -38,9 +38,9 @@ checks and hook declarations deliberately if adding game-version support.
 1. Update `version` in `mod.toml` and the release notes in `CHANGELOG.md`.
 2. Run the native build/tests and review the diff. Confirm supported Windows
    gameplay behavior; keep other OS gameplay status explicit until testers confirm it.
-3. Commit and push the source to `main`. Review the three GitHub Actions build jobs.
+3. Commit and push the source to `main`. Review the two GitHub Actions build jobs.
 4. Create and push a matching tag, for example `v0.1.0`.
-5. The tag workflow verifies the version, runs all three native builds/tests,
+5. The tag workflow verifies the version, runs both native builds/tests,
    combines their binaries into one `.pkmod`, and creates a GitHub **prerelease**
    with that package and its checksum. It publishes
    only when all build jobs pass. Stable releases remain a separate decision.
