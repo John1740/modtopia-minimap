@@ -1,0 +1,705 @@
+/* SPDX-License-Identifier: MIT
+ * A synthetic Modtopia host: no game process or game data is executed.
+ */
+#include <modtopia/modtopia.h>
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+#include <assert.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+
+#ifdef _WIN32
+#include <windows.h>
+typedef HMODULE Module;
+static Module load_module(const char *path) { return LoadLibraryA(path); }
+static void *find_symbol(Module m, const char *name) { return (void *)GetProcAddress(m,name); }
+static void unload_module(Module m) { FreeLibrary(m); }
+static const char *module_error(void) {
+    static char error[64]; snprintf(error,sizeof error,"Windows error %lu",GetLastError()); return error;
+}
+#else
+#include <dlfcn.h>
+typedef void *Module;
+static Module load_module(const char *path) { return dlopen(path,RTLD_NOW | RTLD_LOCAL); }
+static void *find_symbol(Module m, const char *name) { return dlsym(m,name); }
+static void unload_module(Module m) { dlclose(m); }
+static const char *module_error(void) { return dlerror(); }
+#endif
+
+struct MtMod { int unused; };
+struct MtHookCtx { uint64_t regs[34]; };
+typedef struct Hook { char name[64]; MtHookFn fn; void *user; } Hook;
+static Hook hooks[32];
+static unsigned nhooks, writes, guest_calls, register_writes, canvas_opens, canvas_closes, terrain_binds, terrain_restores;
+static MtEventFn frame_handler;
+static void *frame_user;
+static struct MtMod mod;
+static char directory[2048];
+static bool key_down_now, collect = true, show_map, toggle_now;
+static unsigned position_writes, status_messages;
+static bool support_status, fail_order;
+static unsigned order_calls;
+static bool transform_scenario;
+static double map_scale_percent = 60;
+static bool manual_offset = true;
+static double manual_x = 120, manual_y = -80;
+static const char *corner = "Top right";
+static bool title_scenario, special_title, fail_title_create, fail_title_apply;
+static unsigned title_creates, title_applies, title_shows, title_predicates;
+static uint64_t title_namespace_slot;
+static bool native_blocked;
+static bool allow_writes, compose_pass = true, fail_guest;
+static void invoke(const char *name, uint64_t x0, uint64_t x21);
+static uint64_t frame_now;
+static const uint64_t MAIN = 0x7100000000ull, HEAP = 0x7800000000ull;
+static unsigned char globals[0x60000], heap[0x200000];
+
+static void *mapped(uint64_t address, size_t size) {
+    if (address == MAIN + 0x3483e98 && size == 8) return &title_namespace_slot;
+    if (address >= MAIN + 0x3560000 && address - (MAIN + 0x3560000) <= sizeof globals &&
+        size <= sizeof globals - (size_t)(address - (MAIN + 0x3560000))) return globals + address - (MAIN + 0x3560000);
+    if (address >= HEAP && address - HEAP <= sizeof heap && size <= sizeof heap - (size_t)(address - HEAP))
+        return heap + address - HEAP;
+    return NULL;
+}
+static void put(uint64_t address, const void *value, size_t size) { void *p = mapped(address, size); assert(p); memcpy(p, value, size); }
+static void u64(uint64_t a, uint64_t v) { put(a, &v, 8); }
+static void u32(uint64_t a, uint32_t v) { put(a, &v, 4); }
+static void u16(uint64_t a, uint16_t v) { put(a, &v, 2); }
+static void u8(uint64_t a, uint8_t v) { put(a, &v, 1); }
+
+static int mem_read(uint64_t a, void *out, size_t n) { void *p = mapped(a, n); if (!p) return MT_ERR_FAULT; memcpy(out, p, n); return MT_OK; }
+static int mem_write(uint64_t a, const void *v, size_t n) {
+    ++writes;
+    if (!allow_writes) return MT_ERR;
+    if (title_scenario && ((a == HEAP + 0x1a3000 && n == 16) ||
+        (a == HEAP + 0x1a3018 && n == 8) || (a == HEAP + 0x1a3028 && n == 0x88))) {
+        memcpy(mapped(a,n),v,n); return MT_OK;
+    }
+    if (transform_scenario && ((a == HEAP + 0x118104 && n == 4) || (a == HEAP + 0x193030 && n == 12) || (a == HEAP + 0x1180f4 && n == 8))) {
+        ++position_writes; memcpy(mapped(a, n), v, n); return MT_OK;
+    }
+    if (transform_scenario && n == 8 && (a == HEAP + 0x168048 || a == HEAP + 0x168018)) {
+        memcpy(mapped(a, n), v, n); return MT_OK;
+    }
+    assert(n == 1);
+    assert(a == HEAP + 0x118000 + 275 || a == HEAP + 0x119000 + 275 || a == HEAP + 0xa0000 + 0x63bf1);
+    void *p = mapped(a, n); assert(p);
+    memcpy(p, v, n); return MT_OK;
+}
+static int reg_write(MtHookCtx *ctx, int reg, uint64_t v) { (void)ctx; (void)reg; (void)v; ++register_writes; return MT_ERR; }
+static int vreg_write(MtHookCtx *ctx, int reg, const void *v) { (void)ctx; (void)reg; (void)v; ++register_writes; return MT_ERR; }
+static int call_guest(uint64_t a, MtCall *regs) {
+    assert(a != MAIN + 0x1f72540); /* Position must use native propagation, not guest repairs. */
+    if (a == MAIN + 0xeaf4e0) {
+        assert(allow_writes && (regs->x[0] == HEAP + 0x110000 || regs->x[0] == HEAP + 0x160000));
+        ++order_calls;
+        if (fail_order) return MT_ERR_STATE;
+        u32(regs->x[0] + 0x98, (uint32_t)regs->x[1]);
+        /* Native propagation may re-enter an existing mod hook. */
+        invoke("minimap_compose", 0, 0);
+        return MT_OK;
+    }
+    if (a == MAIN + 0xabb16c) {
+        assert(title_scenario && allow_writes); ++title_predicates; regs->x[0] = special_title; return MT_OK;
+    }
+    if (a == MAIN + 0xa80440) {
+        assert(title_scenario && regs->x[0] == HEAP + 0x1a1000 && regs->x[1] == 11);
+        ++title_creates;
+        if (fail_title_create) { regs->x[0] = 0; return MT_OK; }
+        if (!*(uint64_t *)mapped(HEAP + 0x1a2008,8)) {
+            u64(HEAP + 0x1a2008,1); u64(HEAP + 0x1a3010, HEAP + 0x1a3028);
+            u64(HEAP + 0x1a3018,0); u64(HEAP + 0x1a3020,6);
+            u32(HEAP + 0x1a3000,~0u); u32(HEAP + 0x1a3028,~0u); u32(HEAP + 0x1a3358,11);
+        }
+        regs->x[0] = HEAP + 0x1a3000; return MT_OK;
+    }
+    if (a == MAIN + 0xa80700) {
+        assert(title_scenario && regs->x[0] == HEAP + 0x1a1000 && regs->x[1] == HEAP + 0x1a3000);
+        assert(*(uint32_t *)mapped(HEAP + 0x1a3000,4) == 0);
+        assert(*(uint64_t *)mapped(HEAP + 0x1a3008,8) == 0x12340050);
+        assert(*(uint64_t *)mapped(HEAP + 0x1a3018,8) == 1);
+        assert(*(uint32_t *)mapped(HEAP + 0x1a3028,4) == 0);
+        assert(*(uint32_t *)mapped(HEAP + 0x1a3030,4) == (special_title ? 11 : *(uint8_t *)mapped(HEAP+0x94018,1)));
+        ++title_applies; return fail_title_apply ? MT_ERR_STATE : MT_OK;
+    }
+    if (a == MAIN + 0xa7b720) {
+        assert(title_scenario && regs->x[0] == HEAP + 0x110030 && regs->x[1] == 11 && regs->x[2] == 1);
+        ++title_shows; return MT_OK;
+    }
+    if (a == MAIN + 0x2df72c) {
+        assert(regs->x[0] == HEAP + 0x190000); regs->x[0] = native_blocked ? 1 : 0; return MT_OK;
+    }
+    if (a == MAIN + 0xa7e320 || a == MAIN + 0xa7e660) {
+        assert(allow_writes && regs->x[0] == HEAP + 0x110030 && regs->x[1] == 8);
+        if (a == MAIN + 0xa7e320) {
+            assert(regs->x[2] == HEAP + 0x1f0000 && regs->x[3] == MAIN + 0x278ee3f && !regs->x[4]);
+            ++terrain_binds; regs->x[0] = 1;
+        } else { assert(!regs->x[2]); ++terrain_restores; }
+        return MT_OK;
+    }
+    if (a == MAIN + 0xe75028 || a == MAIN + 0xe74780) {
+        assert(allow_writes && regs->x[0] == HEAP + 0x160000);
+        if (a == MAIN + 0xe75028) { ++canvas_opens; u32(regs->x[0] + 0x90, 2); regs->x[0] = 1; }
+        else { assert(regs->x[1] == 1); ++canvas_closes; u32(regs->x[0] + 0x90, 0); }
+        return MT_OK;
+    }
+    assert(allow_writes && a == MAIN + 0xf63580 && regs->x[0] == HEAP + 0x110000);
+    ++guest_calls;
+    if (fail_guest) return MT_ERR_STATE;
+    uint8_t alpha;
+    assert(mem_read(HEAP + 0x118000 + 275, &alpha, 1) == MT_OK && alpha == 255);
+    assert(mem_read(HEAP + 0x119000 + 275, &alpha, 1) == MT_OK && alpha == 255);
+    invoke("minimap_compose", regs->x[0], 0); /* Exercise re-entry without holding the plugin lock. */
+    return MT_OK;
+}
+static uint64_t reg_get(MtHookCtx *ctx, int reg) { assert(reg >= 0 && reg < 34); return ctx->regs[reg]; }
+static uint64_t module_base(const char *name) { return !strcmp(name, "main") ? MAIN : 0; }
+static void log_line(MtMod *m, int level, const char *line) { (void)m; (void)level; if (!strncmp(line,"Minimap status:",15)) ++status_messages; puts(line); }
+static int hook(MtMod *m, const char *name, MtHookFn fn, void *user) {
+    (void)m; assert(nhooks < 32);
+    snprintf(hooks[nhooks].name, sizeof hooks[nhooks].name, "%s", name);
+    hooks[nhooks].fn = fn; hooks[nhooks].user = user; ++nhooks; return MT_OK;
+}
+static int subscribe(MtMod *m, const char *event, int priority, MtEventFn fn, void *user) {
+    (void)m; (void)priority; assert(!strcmp(event, "FrameStart")); frame_handler = fn; frame_user = user; return MT_OK;
+}
+static int config_bool(MtMod *m, const char *key) {
+    (void)m;
+    if (!strcmp(key, "support_status")) return support_status;
+    if (!strcmp(key, "manual_offset")) return manual_offset;
+    if (!strcmp(key, "enabled")) return collect;
+    if (!strcmp(key, "map_enabled")) return show_map;
+    if (!strcmp(key, "compose_map")) return compose_pass;
+    if (!strcmp(key, "keep_canvas") || !strcmp(key, "startup_probe")) return true;
+    if (!strcmp(key, "refresh_map") || !strcmp(key, "inventory")) return true;
+    assert(!"Unknown boolean setting"); return false;
+}
+static double config_number(MtMod *m, const char *key) {
+    (void)m;
+    if (!strcmp(key, "map_scale")) return map_scale_percent;
+    if (!strcmp(key, "position_x")) return manual_x;
+    if (!strcmp(key, "position_y")) return manual_y;
+    if (!strcmp(key, "interval_frames")) return 120;
+    if (!strcmp(key, "refresh_frames")) return 30;
+    assert(!"Unknown numeric setting"); return 0;
+}
+static const char *config_string(MtMod *m, const char *key) {
+    (void)m;
+    if (!strcmp(key, "status_key")) return "F8";
+    if (!strcmp(key, "snapshot_key")) return "F8";
+    if (!strcmp(key, "toggle_key")) return "F9";
+    if (!strcmp(key, "map_corner")) return corner;
+    assert(!"Unknown key setting"); return "";
+}
+static int key_down(MtMod *m, const char *key) {
+    (void)m;
+    if (!strcmp(key, "F8")) return key_down_now;
+    if (!strcmp(key, "F9")) return toggle_now;
+    assert(!"Unknown keyboard key"); return false;
+}
+static const char *data_dir(MtMod *m) { (void)m; return directory; }
+static uint64_t frame(void) { return frame_now; }
+
+static void step(uint64_t number, bool key) {
+    frame_now = number; key_down_now = key;
+    MtEvent event = {.name = "FrameStart", .frame = number};
+    assert(frame_handler(&mod, &event, frame_user) == MT_EVENT_CONTINUE);
+}
+static void invoke_ctx(const char *name, MtHookCtx *ctx) {
+    for (unsigned i = 0; i < nhooks; ++i) if (!strcmp(hooks[i].name, name)) {
+        MtHookCtx original = *ctx;
+        assert(hooks[i].fn(ctx, hooks[i].user) == MT_CONTINUE);
+        assert(!memcmp(ctx, &original, sizeof original)); return;
+    }
+    assert(!"Missing hook");
+}
+static void invoke(const char *name, uint64_t x0, uint64_t x21) {
+    MtHookCtx ctx = {0}; ctx.regs[0] = x0; ctx.regs[21] = x21; ctx.regs[2] = HEAP + 0x1f0000;
+    ctx.regs[19] = x0;
+    ctx.regs[8] = HEAP + 0xa0000 + 0x63bd0;
+    invoke_ctx(name, &ctx);
+}
+
+static void prepare_memory(void) {
+    const uint64_t manager = HEAP + 0x1000, owner = HEAP + 0x90000, render = HEAP + 0xa0000;
+    const uint64_t widget = HEAP + 0x110000, ref = HEAP + 0x111000, plc = HEAP + 0x112000;
+    const uint64_t object = HEAP + 0x113000, layout = HEAP + 0x114000;
+    u64(MAIN + 0x35aebf8, manager); u64(MAIN + 0x3561780, owner); u64(owner + 0x1200, render);
+    u64(MAIN + 0x3561928, HEAP + 0x18f000); u64(HEAP + 0x18f030, HEAP + 0x190000);
+    u64(HEAP + 0x190000, HEAP + 0x191000); u64(HEAP + 0x191238, MAIN + 0x2df72c);
+    u64(HEAP + 0x94098, HEAP + 0x192000); native_blocked = false;
+    u64(MAIN + 0x3561710, HEAP + 0x94000); u8(HEAP + 0x94018, 1); u32(HEAP + 0x9408c, 36);
+    u64(widget + 0x38, ref); u16(ref,118); u32(widget + 0x98,11); u32(widget + 0xa4, 1);
+    u64(ref + 0x10, plc); u64(plc + 0x28, object); u64(object + 0x10, layout);
+    u64(manager + 0x84808 + 0x1030, HEAP + 0x124000); u64(manager + 0x84808 + 0x1038, 1);
+    u64(HEAP + 0x124000, HEAP + 0x125000);
+    u32(HEAP + 0x125008, 12345); u32(HEAP + 0x12500c, 2);
+    u64(HEAP + 0x125020, HEAP + 0x126000); u64(HEAP + 0x125028, HEAP + 0x127000);
+    u64(HEAP + 0x126000, HEAP + 0x128000); u64(HEAP + 0x126008, 1); u64(HEAP + 0x128000, plc);
+    u64(HEAP + 0x127000, HEAP + 0x129000); u64(HEAP + 0x127008, 1); u64(HEAP + 0x127010, 1);
+    u64(HEAP + 0x129000, plc);
+    u64(layout + 32, HEAP + 0x116000); u16(layout + 146, 2);
+    u64(HEAP + 0x116008, HEAP + 0x117000); u64(HEAP + 0x116010, HEAP + 0x118000);
+    u64(HEAP + 0x117008, layout + 64); u64(HEAP + 0x117010, HEAP + 0x119000);
+    const char name[] = "Map \"player\"\nmarker";
+    put(HEAP + 0x120000, name, sizeof name);
+    for (int i = 0; i < 2; ++i) {
+        uint64_t pane = HEAP + 0x118000 + (uint64_t)i * 0x1000;
+        u64(pane + 176, HEAP + 0x120000); u16(pane + 272, sizeof name - 1);
+        float unit_scale[2] = {1,1}; put(pane + 0xf4, unit_scale, sizeof unit_scale);
+        u64(pane + 216, layout); u32(pane + 260, 0x100); u8(pane + 275, 255);
+        u64(pane + 224, HEAP + 0x121000 + (uint64_t)i * 0x100);
+    }
+    float matrix[16] = {0}; matrix[0] = matrix[5] = matrix[10] = matrix[15] = 1.0f;
+    put(HEAP + 0x121000, matrix, sizeof matrix);
+    matrix[0] = NAN; put(HEAP + 0x121100, matrix, sizeof matrix);
+    u64(render + 0x63bd0, HEAP + 0x1f0000); u8(render + 0x63bf0, 1);
+    u64(render + 0x63bd8, HEAP + 0x1f0100);
+}
+
+static uint8_t byte_at(uint64_t address) { uint8_t value; assert(mem_read(address, &value, 1) == MT_OK); return value; }
+
+static void overlay_scenario(void) {
+    prepare_memory(); collect = false; show_map = true; allow_writes = true;
+    const uint64_t widget = HEAP + 0x110000, render = HEAP + 0xa0000;
+    const uint64_t alpha = HEAP + 0x119000 + 275, anim_alpha = HEAP + 0x118000 + 275;
+    const uint64_t requested = render + 0x63bf1, dirty = render + 0x63bf0;
+    const char anim_name[] = "Null_ani_all", base_name[] = "Win_0200_base_minimap";
+    put(HEAP + 0x120000, anim_name, sizeof anim_name); u16(HEAP + 0x118000 + 272, sizeof anim_name - 1);
+    put(HEAP + 0x120100, base_name, sizeof base_name); u64(HEAP + 0x119000 + 176, HEAP + 0x120100);
+    u16(HEAP + 0x119000 + 272, sizeof base_name - 1);
+    step(1, false); invoke("minimap_texture_request", 0, widget);
+    u8(anim_alpha, 0); u8(alpha, 0); step(2, false);
+    unsigned guarded_before = writes;
+    u64(HEAP + 0x119000 + 176, HEAP + 0x120200);
+    invoke("pane_draw_01", HEAP + 0x119000, 0); assert(writes == guarded_before);
+    u64(HEAP + 0x119000 + 176, HEAP + 0x120100);
+    invoke("pane_draw_00", HEAP + 0x118000, 0); invoke("pane_draw_01", HEAP + 0x119000, 0);
+    assert(byte_at(alpha) == 255 && byte_at(anim_alpha) == 255);
+    step(3, false); invoke("minimap_update", widget, 0);
+    assert(byte_at(alpha) == 0 && byte_at(anim_alpha) == 0);
+    toggle_now = true; step(4, false); invoke("pane_draw_01", HEAP + 0x119000, 0); assert(byte_at(alpha) == 0);
+    step(5, false); invoke("pane_draw_01", HEAP + 0x119000, 0); assert(byte_at(alpha) == 0);
+    toggle_now = false; step(6, false); toggle_now = true; step(7, false);
+    invoke("pane_draw_01", HEAP + 0x119000, 0); assert(byte_at(alpha) == 255);
+    show_map = false; toggle_now = false; step(8, false); assert(byte_at(alpha) == 0);
+    show_map = true; step(9, false);
+    /* Native menu opacity is untouched; a partial fade is restored exactly. */
+    u8(anim_alpha, 255); u8(alpha, 255); step(10, false);
+    unsigned before = writes; invoke("pane_draw_01", HEAP + 0x119000, 0); assert(writes == before);
+    u8(anim_alpha, 64); u8(alpha, 64); step(11, false);
+    invoke("pane_draw_01", HEAP + 0x119000, 0); assert(byte_at(alpha) == 255);
+    step(12, false); invoke("minimap_update", widget, 0); assert(byte_at(alpha) == 64);
+    /* Requests reuse pending work. Dirty/visibility flags are not forced. */
+    u8(anim_alpha, 0); u8(alpha, 0); step(30, false); invoke("minimap_render_entry", render, 0);
+    assert(byte_at(requested) == 1 && byte_at(dirty) == 1);
+    u8(requested, 0); u8(dirty, 0); step(60, false); invoke("minimap_render_entry", render, 0);
+    assert(byte_at(requested) == 0);
+    u8(dirty, 1); u64(render + 0x63bd8, 0); step(90, false); invoke("minimap_render_entry", render, 0);
+    assert(byte_at(requested) == 0);
+    u64(render + 0x63bd8, HEAP + 0x1f0100); step(120, false);
+    invoke("minimap_render_entry", HEAP + 0xb0000, 0); assert(byte_at(requested) == 0);
+    invoke("minimap_render_entry", render, 0); assert(byte_at(requested) == 1);
+    u8(requested, 0); step(121, false); invoke("minimap_render_entry", render, 0); assert(byte_at(requested) == 0);
+    show_map = false; step(150, false); invoke("minimap_render_entry", render, 0); assert(byte_at(requested) == 0);
+    /* New areas require recapture; stale layout chains cannot receive writes. */
+    show_map = true; u8(HEAP + 0x94018, 2); step(180, false);
+    before = writes; invoke("pane_draw_01", HEAP + 0x119000, 0); assert(writes == before);
+    invoke("minimap_texture_request", 0, widget); step(181, false);
+    invoke("pane_draw_01", HEAP + 0x119000, 0); assert(byte_at(alpha) == 255);
+    u64(HEAP + 0x113000 + 0x10, 0); before = writes; step(182, false);
+    invoke("pane_draw_01", HEAP + 0x119000, 0); assert(writes == before);
+    assert(writes > 0 && guest_calls == 0 && register_writes == 0);
+    /* Retained native assembly: prepare mask/icon alpha before the guest copies
+       it, call only in closed/closing states, and do not restore at FrameStart. */
+    u64(HEAP + 0x113000 + 0x10, HEAP + 0x114000);
+    invoke("minimap_texture_request", 0, widget); u32(widget + 0xa4, 0);
+    u8(alpha, 0); u8(anim_alpha, 0); step(190, false);
+    invoke("minimap_update", widget, 0); assert(guest_calls == 1 && byte_at(alpha) == 255);
+    assert(*(uint32_t *)mapped(widget + 0xa4, 4) == 0);
+    step(191, false); assert(byte_at(alpha) == 255); /* No global restore gap. */
+    invoke("minimap_update", widget, 0); invoke("minimap_update", widget, 0);
+    assert(guest_calls == 2 && byte_at(alpha) == 255); /* No duplicate injected pass. */
+    u32(widget + 0xa4, 3); step(192, false); invoke("minimap_update", widget, 0);
+    assert(guest_calls == 2);
+    invoke("minimap_compose", widget, 0); assert(byte_at(alpha) == 255 && guest_calls == 2);
+    toggle_now = true; step(193, false); assert(byte_at(alpha) == 0);
+    invoke("minimap_compose", widget, 0); assert(byte_at(alpha) == 0);
+    toggle_now = false; step(194, false); toggle_now = true; step(195, false);
+    u32(widget + 0xa4, 0); invoke("minimap_update", widget, 0); assert(guest_calls == 3);
+    show_map = false; step(196, false); invoke("minimap_update", widget, 0); assert(guest_calls == 3);
+    show_map = true; fail_guest = true; step(197, false); invoke("minimap_update", widget, 0); assert(guest_calls == 4);
+    fail_guest = false; step(198, false); invoke("minimap_update", widget, 0); assert(guest_calls == 5);
+    /* Simulate the engine recomputing opacity after map assembly. Null parents
+       must be corrected here even when their own draw callback never runs. */
+    for (int i = 0; i < 4; ++i) {
+        char name[32]; snprintf(name, sizeof name, "map_alpha_%d", i);
+        u8(anim_alpha, 0); invoke(name, HEAP + 0x118000, 0); assert(byte_at(anim_alpha) == 255);
+    }
+    before = writes; invoke("map_alpha_0", HEAP + 0x11a000, 0); assert(writes == before);
+    /* Queue tracing sees only map callers, does not enable a disabled canvas,
+       and counts consumption only for matching, recently queued records. */
+    const uint64_t queue = HEAP + 0x160000, desc = HEAP + 0x164000, destination = HEAP + 0x168000;
+    u64(queue + 0xd0, destination); u64(queue + 0xd8, 0); u32(queue + 0x90, 0); u32(queue + 0xa0, 8);
+    u64(desc, HEAP + 0x1f0000); u64(desc + 8, 123); u8(desc + 0x6c, 5);
+    u64(queue + 0x38, HEAP + 0x16b000); u64(HEAP + 0x16b010, HEAP + 0x16c000);
+    u16(HEAP + 0x16b000, 3); u32(queue + 0x98,32);
+    u64(HEAP + 0x16c028, HEAP + 0x16d000); u64(HEAP + 0x16d010, HEAP + 0x16a000);
+    u64(HEAP + 0x16a020, HEAP + 0x16e000); u64(HEAP + 0x16e010, HEAP + 0x16f000);
+    u64(HEAP + 0x16f000 + 216, HEAP + 0x16a000); u8(HEAP + 0x16f000 + 275, 0);
+    MtHookCtx queued = {0}; queued.regs[8] = queue; queued.regs[1] = desc;
+    queued.regs[30] = MAIN + 0x1234; invoke_ctx("map_enqueue", &queued);
+    queued.regs[30] = MAIN + 0xf63f20; invoke_ctx("map_enqueue", &queued);
+    put(destination, mapped(desc, 0x70), 0x70); u64(queue + 0xd8, 1);
+    MtHookCtx consume = {0}; consume.regs[0] = queue; consume.regs[1] = destination;
+    invoke_ctx("map_consume", &consume);
+    u64(destination, 0); invoke_ctx("map_consume", &consume); /* Reject reused/mismatched record. */
+    invoke("pane_draw_00", HEAP + 0x16f000, 0);
+    assert(byte_at(HEAP + 0x16f000 + 275) == 0 && *(uint32_t *)mapped(queue + 0x90, 4) == 0);
+    u16(HEAP + 0x16a000 + 146, 1);
+    u64(HEAP + 0x16e008, HEAP + 0x16a000 + 64);
+    u64(HEAP + 0x16f000 + 224, HEAP + 0x121000);
+    collect = true; step(240, true);
+    assert(byte_at(queue + 0xc8) == 0 && canvas_opens == 1);
+    /* A native client takes over; disabling must never close its canvas. */
+    u8(queue + 0xc8, 2); show_map = false; step(241, false);
+    assert(byte_at(queue + 0xc8) == 2 && canvas_closes == 0);
+    show_map = true; step(242, false); assert(byte_at(queue + 0xc8) == 2);
+    /* Native close, followed by our direct reopen with the mask untouched. */
+    u8(queue + 0xc8, 0); u32(queue + 0x90, 0); step(270, false);
+    assert(canvas_opens == 2 && byte_at(queue + 0xc8) == 0);
+    show_map = false; step(271, false); assert(canvas_closes == 1);
+    /* Unsupported native mask must never be created, cleared or opened. */
+    u8(queue + 0xc8, 0x80); show_map = true; before = writes; step(300, false);
+    assert(writes == before && canvas_opens == 2 && byte_at(queue + 0xc8) == 0x80);
+    u8(queue + 0xc8, 0); step(301, false); assert(canvas_opens == 3);
+    u64(queue + 0x38, 0); before = writes; step(302, false); assert(writes == before);
+    u64(queue + 0x38, HEAP + 0x16b000); u32(queue + 0x90, 0); step(331, false);
+    assert(canvas_opens == 4);
+    show_map = false; step(332, false); assert(byte_at(queue + 0xc8) == 0 && canvas_closes == 2);
+    /* A fully closed map rebinds once; F9/config-off restores the default.
+       Reopening/closing requires a fresh bind, and stale chains get no calls. */
+    u32(widget + 0xa4, 0); show_map = true; step(400, false);
+    unsigned bindings = terrain_binds;
+    assert(bindings > 0); step(401, false); assert(terrain_binds == bindings);
+    show_map = false; unsigned resets = terrain_restores; step(402, false);
+    assert(terrain_restores == resets + 1);
+    show_map = true; u32(widget + 0xa4, 3); step(403, false);
+    assert(terrain_binds == bindings);
+    u32(widget + 0xa4, 5); step(404, false); assert(terrain_binds == bindings);
+    u32(widget + 0xa4, 0); step(405, false); assert(terrain_binds == bindings + 1);
+    u64(HEAP + 0x113000 + 0x10, 0); show_map = false; resets = terrain_restores; step(406, false);
+    assert(terrain_restores == resets);
+    step(407, true);
+    /* Same-stage indoor -> outdoor startup, with no native menu bind. */
+    u64(HEAP + 0x113010, HEAP + 0x114000); u16(HEAP + 0x111000, 118);
+    u64(HEAP + 0x90018, HEAP + 0x180000); u64(HEAP + 0x90020, 501);
+    u64(HEAP + 0x180000 + 118 * 8, HEAP + 0x184000);
+    u64(HEAP + 0x184000, HEAP + 0x185000); u16(HEAP + 0x184008, 1);
+    u64(HEAP + 0x185000, HEAP + 0x188000); u64(HEAP + 0x185008, 1); u64(HEAP + 0x188000, widget);
+    u64(MAIN + 0x3561928, HEAP + 0x18f000); u64(HEAP + 0x18f030, HEAP + 0x190000);
+    u64(HEAP + 0x190000, HEAP + 0x191000); u64(HEAP + 0x191238, MAIN + 0x2df72c);
+    u64(HEAP + 0x94098, HEAP + 0x192000);
+    show_map = true; native_blocked = true;
+    unsigned initial_binds = terrain_binds; step(450, false);
+    assert(terrain_binds == initial_binds);
+    native_blocked = false; u8(dirty, 1); u8(requested, 0); step(480, false);
+    assert(terrain_binds == initial_binds + 1 && byte_at(requested) == 1);
+    invoke("minimap_update", widget, 0); assert(byte_at(alpha) == 255);
+    native_blocked = true; step(481, false); assert(byte_at(alpha) == 0);
+    native_blocked = false; step(482, false); invoke("minimap_update", widget, 0); assert(byte_at(alpha) == 255);
+    show_map = false; step(483, false);
+    /* Translation uses the captured root's local matrix and never accumulates. */
+    const char root_name[] = "Null_All";
+    put(HEAP + 0x120000, root_name, sizeof root_name); u16(HEAP + 0x118000 + 272, sizeof root_name - 1);
+    /* Recapture with a valid Null_ani_all and root fingerprint. */
+    const char ani_name[] = "Null_ani_all";
+    put(HEAP + 0x120100, ani_name, sizeof ani_name); u16(HEAP + 0x119000 + 272, sizeof ani_name - 1);
+    /* Third node is required for the base-pane fingerprint. */
+    u16(HEAP + 0x114000 + 146, 3); u64(HEAP + 0x117008, HEAP + 0x194000);
+    u64(HEAP + 0x194008, HEAP + 0x114000 + 64); u64(HEAP + 0x194010, HEAP + 0x195000);
+    const char bname[] = "Win_0200_base_minimap"; put(HEAP + 0x196000, bname, sizeof bname);
+    u64(HEAP + 0x195000 + 216, HEAP + 0x114000); u64(HEAP + 0x195000 + 176, HEAP + 0x196000);
+    u16(HEAP + 0x195000 + 272, sizeof bname - 1); u8(HEAP + 0x195000 + 275, 255);
+    invoke("minimap_texture_request", 0, widget);
+    u64(HEAP + 0x118000 + 0xe8, HEAP + 0x193000);
+    float origin[3] = {-685, -265, 0}; put(HEAP + 0x193030, origin, sizeof origin);
+    u64(MAIN + 0x35618d0, HEAP + 0x198000); u32(HEAP + 0x198048, 1920); u32(HEAP + 0x19804c, 1080);
+    float initial_scale[2] = {1,1}; put(HEAP + 0x1180f4, initial_scale, 8);
+    transform_scenario = true; map_scale_percent = 100; show_map = true; step(500, false);
+    float *translation = mapped(HEAP + 0x193030, 12);
+    assert(translation[0] == -685); /* FrameStart never moves geometry. */
+    MtHookCtx boundary = {0}; boundary.regs[0] = HEAP + 0x118000; boundary.regs[30] = MAIN + 0xa71370;
+    for (int pass = 0; pass < 3; ++pass) {
+        put(HEAP + 0x193030, origin, sizeof origin); /* Native anchor copy. */
+        invoke_ctx("map_native_update", &boundary);
+        if (translation[0] != 800 || translation[1] != 305) fprintf(stderr, "Unexpected preset position: %g %g\n", translation[0], translation[1]);
+        assert(translation[0] == 800 && translation[1] == 305);
+        put(HEAP + 0x121030, translation, 12); /* Original native propagation. */
+        put(HEAP + 0x121130, translation, 12);
+    }
+    invoke_ctx("map_native_update", &boundary); assert(translation[0] == 800); /* No duplicate offset. */
+    unsigned before_draw = position_writes;
+    invoke("pane_draw_00", HEAP + 0x118000, 0); assert(position_writes == before_draw);
+    boundary.regs[0] = HEAP + 0x118000; boundary.regs[30] = MAIN + 0x1234;
+    put(HEAP + 0x193030, origin, sizeof origin); invoke_ctx("map_native_update", &boundary); assert(translation[0] == -685);
+    boundary.regs[30] = MAIN + 0xa71370;
+    invoke_ctx("map_native_update", &boundary); assert(translation[0] == 800);
+    step(501, true);
+    u32(widget + 0xa4, 1); step(502, false); invoke_ctx("map_native_update", &boundary);
+    assert(translation[0] == -685 && translation[1] == -265);
+    u32(widget + 0xa4, 0); step(503, false); invoke_ctx("map_native_update", &boundary); assert(translation[0] == 800);
+    show_map = false; step(504, false); invoke_ctx("map_native_update", &boundary); assert(translation[0] == -685);
+    show_map = true; step(505, false); invoke_ctx("map_native_update", &boundary); assert(translation[0] == 800);
+    /* Indoor suppression and diagnostics-off do not disable native ownership. */
+    native_blocked = true; step(506, false); invoke_ctx("map_native_update", &boundary); assert(translation[0] == -685);
+    native_blocked = false; collect = false; step(507, false); invoke_ctx("map_native_update", &boundary); assert(translation[0] == 800);
+    collect = true; show_map = false; step(508, false); invoke_ctx("map_native_update", &boundary); assert(translation[0] == -685);
+    step(509, true); /* Preserve position-only regression report. */
+    float unit_scale[2] = {1,1}; float *scale = mapped(HEAP + 0x1180f4, 8);
+    map_scale_percent = 75; show_map = true; step(510, false);
+    for (int pass = 0; pass < 3; ++pass) {
+        put(HEAP + 0x1180f4, unit_scale, sizeof unit_scale); /* Native anchor scale copy. */
+        invoke_ctx("map_native_update", &boundary);
+        assert(scale[0] == 0.75f && scale[1] == 0.75f);
+    }
+    invoke_ctx("map_native_update", &boundary); assert(scale[0] == 0.75f); /* No 0.75^2. */
+    assert((*(uint32_t *)mapped(HEAP + 0x118104, 4) & 4) == 0);
+    u32(widget + 0xa4, 3); step(511, false); invoke_ctx("map_native_update", &boundary); assert(scale[0] == 1);
+    u32(widget + 0xa4, 0); step(512, false); invoke_ctx("map_native_update", &boundary); assert(scale[0] == 0.75f);
+    show_map = false; step(513, false); invoke_ctx("map_native_update", &boundary); assert(scale[0] == 1);
+    show_map = true; step(514, false); invoke_ctx("map_native_update", &boundary);
+    assert(scale[0] == 0.75f && translation[0] == 868.5f); /* Scale and selected-corner placement both apply. */
+    map_scale_percent = 100; invoke_ctx("map_native_update", &boundary); assert(scale[0] == 1);
+    map_scale_percent = NAN; invoke_ctx("map_native_update", &boundary); assert(scale[0] == 1);
+    map_scale_percent = 75; native_blocked = true; step(515, false); invoke_ctx("map_native_update", &boundary); assert(scale[0] == 1);
+    native_blocked = false; collect = false; step(516, false); invoke_ctx("map_native_update", &boundary); assert(scale[0] == 0.75f);
+    collect = true; map_scale_percent = 100; step(517, false); invoke_ctx("map_native_update", &boundary); assert(scale[0] == 1);
+    step(518, true); /* Native scale regression snapshot. */
+    map_scale_percent = 75; show_map = true;
+    step(520, false); invoke_ctx("map_native_update", &boundary);
+    u64(MAIN + 0x35618d0, HEAP + 0x198000); u32(HEAP + 0x198048, 1920); u32(HEAP + 0x19804c, 1080);
+    float world_center[3] = {-565,-185,0}; put(HEAP + 0x121030, world_center, 12);
+    float point[2] = {595,825}; put(desc + 0x48, point, 8); u32(desc + 0x18, 32); u32(desc + 0x1c, 40); u8(desc + 0x6c, 8);
+    queued.regs[30] = MAIN + 0xf6455c; invoke_ctx("map_enqueue", &queued); put(destination, mapped(desc, 0x70), 0x70);
+    invoke_ctx("map_consume", &consume);
+    float *adjusted = mapped(destination + 0x48, 8);
+    assert(adjusted[0] == 545 && adjusted[1] == 800);
+    assert(*(int32_t *)mapped(destination + 0x18, 4) == 24); /* Icon size follows the75% map. */
+    assert(*(int32_t *)mapped(destination + 0x1c, 4) == 30);
+    unsigned correction_writes = writes; invoke_ctx("map_consume", &consume); assert(writes == correction_writes);
+    u32(desc + 0x18, 486); u32(desc + 0x1c, 486); u8(desc + 0x6c, 5);
+    queued.regs[30] = MAIN + 0xf63f20; invoke_ctx("map_enqueue", &queued); put(destination, mapped(desc, 0x70), 0x70);
+    invoke_ctx("map_consume", &consume); assert(*(int32_t *)mapped(destination + 0x18, 4) == 365);
+    correction_writes = writes; invoke_ctx("map_consume", &consume); assert(writes == correction_writes);
+    /* Menu state excludes the correction even for a request queued closed. */
+    invoke_ctx("map_enqueue", &queued); put(destination, mapped(desc, 0x70), 0x70);
+    u32(widget + 0xa4, 3); correction_writes = writes; invoke_ctx("map_consume", &consume); assert(writes == correction_writes);
+    u32(widget + 0xa4, 0);
+    /* Equivalent center at a 2560x1440 UI resolution. */
+    u32(HEAP + 0x198048, 2560); u32(HEAP + 0x19804c, 1440);
+    world_center[0] *= 4.0f/3; world_center[1] *= 4.0f/3; put(HEAP + 0x121030, world_center, 12);
+    u32(desc + 0x18, 32); u32(desc + 0x1c, 40); queued.regs[30] = MAIN + 0xf6455c;
+    invoke_ctx("map_enqueue", &queued); put(destination, mapped(desc, 0x70), 0x70); invoke_ctx("map_consume", &consume);
+    assert(fabsf(adjusted[0] - 545) < 0.01f && fabsf(adjusted[1] - 800) < 0.01f);
+    /* View-cone dimensions follow the same single correction. */
+    u32(desc + 0x18, 128); u32(desc + 0x1c, 128); u8(desc + 0x6c, 8);
+    invoke_ctx("map_enqueue", &queued); put(destination, mapped(desc, 0x70), 0x70); invoke_ctx("map_consume", &consume);
+    assert(*(int32_t *)mapped(destination + 0x18, 4) == 96 && *(int32_t *)mapped(destination + 0x1c, 4) == 96);
+    /* Tiny positive geometry never rounds down to zero. */
+    u32(desc + 0x18, 1); u32(desc + 0x1c, 1);
+    invoke_ctx("map_enqueue", &queued); put(destination, mapped(desc, 0x70), 0x70); invoke_ctx("map_consume", &consume);
+    assert(*(int32_t *)mapped(destination + 0x18, 4) == 1);
+    /* Unrelated enqueue invalidates a stale map attribution in this slot. */
+    invoke_ctx("map_enqueue", &queued);
+    queued.regs[30] = MAIN + 0x1234; invoke_ctx("map_enqueue", &queued); put(destination, mapped(desc, 0x70), 0x70);
+    correction_writes = writes; invoke_ctx("map_consume", &consume); assert(writes == correction_writes);
+    queued.regs[30] = MAIN + 0xf6455c;
+    map_scale_percent = 100; invoke_ctx("map_native_update", &boundary);
+    u32(desc + 0x18, 32); u32(desc + 0x1c, 40);
+    invoke_ctx("map_enqueue", &queued); put(destination, mapped(desc, 0x70), 0x70); invoke_ctx("map_consume", &consume);
+    assert(*(int32_t *)mapped(destination + 0x18, 4) == 32 && *(int32_t *)mapped(destination + 0x1c, 4) == 40);
+    step(521, true);
+    /* Corner placement: scale-aware edges, changing native viewport, and
+       manual adjustments independent from the native menu anchor. */
+    manual_offset = false; const char *choices[] = {"Top right", "Bottom left"};
+    const unsigned viewports[][2] = {{1920,1080},{2560,1440},{2560,1080}};
+    const double percentages[] = {25,60,75,150};
+    uint64_t test_frame = 530;
+    for (unsigned v = 0; v < 3; ++v) for (unsigned s = 0; s < 4; ++s) for (unsigned c = 0; c < 2; ++c) {
+        u32(HEAP + 0x198048, viewports[v][0]); u32(HEAP + 0x19804c, viewports[v][1]);
+        corner = choices[c]; map_scale_percent = percentages[s]; step(test_frame++, false);
+        put(HEAP + 0x193030, origin, sizeof origin); put(HEAP + 0x1180f4, unit_scale, 8);
+        invoke_ctx("map_native_update", &boundary);
+        float factor = (float)(percentages[s] / 100);
+        float edge_x = c == 0 ? viewports[v][0] * .5f - (translation[0] + 274 * factor)
+                             : translation[0] - 274 * factor + viewports[v][0] * .5f;
+        float edge_y = c == 1 ? translation[1] - 280 * factor + viewports[v][1] * .5f
+                             : viewports[v][1] * .5f - (translation[1] + 309 * factor);
+        assert(edge_x == 6 && edge_y == 6);
+        float applied[3]; memcpy(applied, translation, 12);
+        invoke_ctx("map_native_update", &boundary); assert(!memcmp(applied, translation, 12));
+        assert((*(uint32_t *)mapped(HEAP + 0x118104, 4) & 0x20004) == 0x20000);
+    }
+    u32(HEAP + 0x198048, 1920); u32(HEAP + 0x19804c, 1080);
+    corner = "Top right"; map_scale_percent = 75; step(test_frame++, false);
+    invoke_ctx("map_native_update", &boundary);
+    assert(translation[0] == 748.5f && translation[1] == 302.25f);
+    corner = "Bottom left"; step(test_frame++, false);
+    invoke_ctx("map_native_update", &boundary); assert(translation[0] == -748.5f && translation[1] == -324);
+    corner = "Top right"; step(test_frame++, false); /* Apply the dropdown selection directly. */
+    invoke_ctx("map_native_update", &boundary); assert(translation[0] == 748.5f);
+    manual_offset = true; manual_x = -40; manual_y = 30;
+    invoke_ctx("map_native_update", &boundary); assert(translation[0] == 708.5f && translation[1] == 272.25f);
+    u32(widget + 0xa4, 3); invoke_ctx("map_native_update", &boundary);
+    assert(translation[0] == -685 && translation[1] == -265 && scale[0] == 1);
+    u32(widget + 0xa4, 0); invoke_ctx("map_native_update", &boundary); assert(translation[0] == 708.5f);
+    manual_x = NAN; invoke_ctx("map_native_update", &boundary); assert(translation[0] == -685);
+    manual_offset = false; invoke_ctx("map_native_update", &boundary); assert(translation[0] == 748.5f);
+    u32(HEAP + 0x198048, 0); invoke_ctx("map_native_update", &boundary); assert(translation[0] == -685);
+    u32(HEAP + 0x198048, 1920); invoke_ctx("map_native_update", &boundary); assert(translation[0] == 748.5f);
+    corner = "Top left"; step(test_frame++, false); /* Old saved choices fall back to top right. */
+    invoke_ctx("map_native_update", &boundary); assert(translation[0] == 748.5f);
+    step(590, true);
+    /* Pre-menu title storage is created by the native helper; the DLL only
+       writes the validated numeric message fields, not ownership/cache data. */
+    title_scenario = true;
+    u16(HEAP + 0x114000 + 146,4); u64(HEAP + 0x194008,HEAP + 0x1a6000);
+    u64(HEAP + 0x1a6008,HEAP + 0x114000 + 64); u64(HEAP + 0x1a6010,HEAP + 0x1a5000);
+    const char title_name[] = "txt_stage"; put(HEAP + 0x1a7000,title_name,sizeof title_name);
+    u64(HEAP + 0x1a50b0,HEAP + 0x1a7000); u16(HEAP + 0x1a5110,sizeof title_name - 1);
+    u64(HEAP + 0x1a50d8,HEAP + 0x114000); u8(HEAP + 0x1a5112,2); u8(HEAP + 0x1a5113,255);
+    u64(widget + 0x68,HEAP + 0x1a1000); u64(HEAP + 0x1a1008,HEAP + 0x111000);
+    u64(HEAP + 0x1a1010,HEAP + 0x1a2000); u64(HEAP + 0x1a2000,HEAP + 0x1a3000);
+    u64(HEAP + 0x1a2010,4); title_namespace_slot = HEAP + 0x1a4000; u64(title_namespace_slot,0x12340000);
+    invoke("minimap_texture_request",0,widget);
+    fail_title_create = true; step(600,false); assert(title_applies == 0 && title_creates == 1);
+    fail_title_create = false; step(630,false); assert(title_applies == 1 && title_shows == 1);
+    step(660,false); assert(title_applies == 1 && title_creates == 2); /* No repeated rebuild. */
+    u32(widget + 0xa4,3); invoke("minimap_widget",widget,0); step(690,false); assert(title_applies == 1);
+    u32(widget + 0xa4,0); special_title = true; step(720,false); assert(title_applies == 2);
+    special_title = false; step(750,false); assert(title_applies == 3);
+    show_map = false; unsigned predicates_before = title_predicates;
+    u32(HEAP + 0x1a3030,7); step(780,true); assert(title_predicates == predicates_before && title_applies == 3);
+    show_map = true; step(810,false); assert(title_applies == 4);
+    unsigned writes_before = writes;
+    invoke("minimap_texture_request",0,widget); step(840,false);
+    assert(title_applies == 5 && writes == writes_before); /* Matching native object is reused without writes. */
+    u32(HEAP + 0x1a3028,6); step(870,false); assert(title_applies == 5); /* Refuse resource-owning types. */
+    assert(*(uint32_t *)mapped(HEAP + 0x1a3028,4) == 6);
+    u32(HEAP + 0x1a3028,0); u32(HEAP + 0x1a3030,0); fail_title_apply = true;
+    step(900,false); assert(title_applies == 6 && title_shows == 5);
+    fail_title_apply = false; step(930,false); assert(title_applies == 7 && title_shows == 6);
+    u64(HEAP + 0x1a3010,HEAP + 0x1a3030); step(960,false); assert(title_applies == 7);
+    u64(HEAP + 0x1a3010,HEAP + 0x1a3028); step(990,true);
+    assert(title_applies == 8 && title_shows == 7);
+    step(1000,false); u8(HEAP + 0x94018,3); step(1020,true); assert(title_applies == 9 && title_shows == 8);
+    step(1030,false); step(1050,true);
+    /* Native menu leaves unspecified high header bytes. They must neither
+       trigger message writes nor get overwritten when a name later changes. */
+    u64(HEAP + 0x1a3000,0x7100000000ull);
+    invoke("minimap_widget",widget,0);
+    writes_before = writes; step(1080,false);
+    assert(writes == writes_before && *(uint64_t *)mapped(HEAP + 0x1a3000,8) == 0x7100000000ull);
+    special_title = true; step(1110,false);
+    assert(*(uint64_t *)mapped(HEAP + 0x1a3000,8) == 0x7100000000ull);
+    /* Normal support output is opt-in and debounced; turning it off is immediate. */
+    assert(status_messages == 0);
+    step(1140,false); step(1141,true); assert(status_messages == 0);
+    support_status = true; step(1142,false); step(1143,true); step(1144,true);
+    assert(status_messages == 1);
+    support_status = false; step(1145,false); step(1146,true); assert(status_messages == 1);
+    /* Both map layers must precede HUD hints; menu/native clients retain
+       original priority. Only changed ownership transitions call the engine. */
+    show_map = false; step(1150,false);
+    assert(*(uint32_t *)mapped(widget + 0x98,4) == 11 && *(uint32_t *)mapped(queue + 0x98,4) == 32);
+    u32(widget + 0xa4,0); u32(queue + 0x90,0); u8(queue + 0xc8,0);
+    u32(widget + 0x9c,7); u32(queue + 0x9c,13);
+    invoke_ctx("map_enqueue", &queued);
+    show_map = true; step(1180,false);
+    assert(*(uint32_t *)mapped(widget + 0x98,4) == 9 && *(uint32_t *)mapped(queue + 0x98,4) == 10);
+    unsigned order_before = order_calls; step(1181,false); assert(order_calls == order_before);
+    u32(widget + 0xa4,1); step(1182,false);
+    assert(*(uint32_t *)mapped(widget + 0x98,4) == 11 && *(uint32_t *)mapped(queue + 0x98,4) == 32);
+    u32(widget + 0xa4,0); u8(queue + 0xc8,2); step(1183,false);
+    assert(*(uint32_t *)mapped(widget + 0x98,4) == 9 && *(uint32_t *)mapped(queue + 0x98,4) == 32);
+    u8(queue + 0xc8,0); u32(queue + 0x90,0); step(1215,false);
+    assert(*(uint32_t *)mapped(queue + 0x98,4) == 10);
+    /* A foreign priority change supersedes the lease and is never undone. */
+    u32(widget + 0x98,17); u32(queue + 0x98,44); show_map = false; step(1216,false);
+    assert(*(uint32_t *)mapped(widget + 0x98,4) == 17 && *(uint32_t *)mapped(queue + 0x98,4) == 44);
+    show_map = true; step(1250,false); show_map = false; step(1251,false);
+    assert(*(uint32_t *)mapped(widget + 0x98,4) == 17 && *(uint32_t *)mapped(queue + 0x98,4) == 44);
+    /* Failed dispatch retries without inventing a saved/native priority. */
+    fail_order = true; show_map = true; step(1285,false);
+    assert(*(uint32_t *)mapped(widget + 0x98,4) == 17 && *(uint32_t *)mapped(queue + 0x98,4) == 44);
+    fail_order = false; step(1286,false);
+    assert(*(uint32_t *)mapped(widget + 0x98,4) == 9 && *(uint32_t *)mapped(queue + 0x98,4) == 10);
+    /* Native takeover restores the canvas priority before sharing it. */
+    u8(queue + 0xc8,2); step(1287,false);
+    assert(*(uint32_t *)mapped(queue + 0x98,4) == 44);
+    assert(*(uint32_t *)mapped(widget + 0x98,4) == 9);
+    u8(queue + 0xc8,0); u32(queue + 0x90,0); step(1320,false);
+    assert(*(uint32_t *)mapped(queue + 0x98,4) == 10);
+    /* Temporarily missing links defer restoration, retaining saved priorities. */
+    u64(widget + 0x38,0); u64(queue + 0x38,0); show_map = false;
+    order_before = order_calls; step(1321,false); assert(order_calls == order_before);
+    u64(widget + 0x38,HEAP + 0x111000); u64(queue + 0x38,HEAP + 0x16b000);
+    step(1322,false);
+    assert(*(uint32_t *)mapped(widget + 0x98,4) == 17 && *(uint32_t *)mapped(queue + 0x98,4) == 44);
+    show_map = true; step(1355,false);
+    /* Replaced map/canvas references must never receive a restoring call. */
+    u64(widget + 0x38,HEAP + 0x11a000); u64(queue + 0x38,HEAP + 0x16b100);
+    show_map = false; order_before = order_calls; step(1356,false); assert(order_calls == order_before);
+    /* Retired map/canvas references must never receive a restoring call. */
+    u64(widget + 0x38,0); u64(queue + 0x38,0); show_map = false;
+    order_before = order_calls; step(1357,false); assert(order_calls == order_before);
+    u64(widget + 0x38,HEAP + 0x111000); u64(queue + 0x38,HEAP + 0x16b000);
+    assert(*(uint32_t *)mapped(widget + 0x9c,4) == 7 && *(uint32_t *)mapped(queue + 0x9c,4) == 13);
+    puts("HUD layering: both layers, menu restore, native clients, no repeated calls, foreign changes, faults and retired references: PASS");
+    puts("Support hotkey default-off, opt-in, debounce and disable: PASS");
+    puts("Native title header padding preservation and reuse: PASS");
+    puts("Title native creation/reuse, localized ID input, menu exclusion, disabled-minimap suppression and fault recovery: PASS");
+    puts("Corner presets, 6-unit padding, default scale, manual offsets and menu restore: PASS");
+    assert(register_writes == 0);
+    puts("Opacity propagation, queue attribution/consumption, canvas nonmutation, composition and context tests: PASS");
+}
+
+int main(int argc, char **argv) {
+    assert(argc >= 3); snprintf(directory, sizeof directory, "%s", argv[2]);
+    Module library = load_module(argv[1]);
+    if (!library) { fprintf(stderr, "Loading mod failed: %s\n", module_error()); return 1; }
+    const uint32_t *api = (const uint32_t *)(void *)find_symbol(library, "modtopia_api_version");
+    assert(api && *api == 6 && MT_API_VERSION == 6);
+    MtModInitFn init = (MtModInitFn)(void *)find_symbol(library, "mod_init"); assert(init);
+    MtHost h = {.size = sizeof h, .api_version = MT_API_VERSION,
+                .host_name = "Synthetic Modtopia host", .game_version = "2.0.1",
+                .game_build_id = "76a489f3bd3642fa5e18bd83d32c98bacc5f7d0e", .platform = "windows-x64",
+                .log = log_line, .hook = hook, .reg_get = reg_get, .reg_set = reg_write,
+                .vreg_set = vreg_write, .mem_read = mem_read, .mem_write = mem_write,
+                .module_base = module_base, .call_guest = call_guest, .subscribe = subscribe,
+                .config_bool = config_bool, .config_number = config_number, .config_string = config_string,
+                .frame = frame, .data_dir = data_dir, .key_down = key_down};
+    if (argc > 3 && !strcmp(argv[3],"newer-host")) {
+        /* API 0.7 appends save_identity; API 0.6 mods must use only the prefix. */
+        struct { MtHost host; void *save_identity; } newer = {h, NULL};
+        newer.host.size = sizeof newer; newer.host.api_version = 7;
+        assert(init(&newer.host,&mod) == MT_OK && nhooks == 24);
+        overlay_scenario(); unload_module(library);
+        puts("API 0.6 plugin on API 0.7 extended host: PASS"); return 0;
+    }
+    if (argc > 3) {
+        if (!strcmp(argv[3],"wrong-build")) h.game_build_id = "00000000000000000000000000000000";
+        else if (!strcmp(argv[3],"old-api")) h.size = offsetof(MtHost,frame);
+        else return 2;
+        assert(init(&h,&mod) == MT_ERR_VERSION && !nhooks && !frame_handler);
+        puts("Unsupported build/API rejected: PASS"); return 0;
+    }
+    assert(init(&h,&mod) == MT_OK && nhooks == 24);
+    overlay_scenario(); unload_module(library); return 0;
+}

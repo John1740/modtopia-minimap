@@ -1,0 +1,225 @@
+id = "minimap"
+name = "Minimap"
+version = "0.1.0"
+authors = ["John"]
+description = "Persistent outdoor minimap with scale, corner placement, and localized region names. No network access."
+license = "MIT"
+loader = ">=0.6.2 <1.0.0"
+game = ["2.0.1"]
+platforms = ["windows-x64", "linux-x64", "macos-arm64"]
+affects = "visual"
+
+[[settings]]
+key = "map_enabled"
+type = "bool"
+default = true
+label = "Enable minimap"
+
+description = "Show the minimap during gameplay. Turn off to disable it; the normal menu map stays available."
+
+[[settings]]
+key = "map_scale"
+type = "number"
+min = 25
+max = 150
+step = 5
+default = 60
+label = "Minimap size (%)"
+
+[[settings]]
+key = "map_corner"
+type = "choice"
+choices = ["Top right", "Bottom left"]
+default = "Top right"
+label = "Minimap corner"
+description = "Uses 6 native UI units of padding around the scaled frame. Menu layout stays original."
+
+[[settings]]
+key = "manual_offset"
+type = "bool"
+default = false
+label = "Fine-tune position"
+description = "Applies X/Y after corner placement. Large offsets may move the map off screen."
+
+[[settings]]
+key = "position_x"
+type = "number"
+min = -1600
+max = 1600
+step = 10
+default = 0
+label = "Horizontal adjustment (positive = right)"
+
+[[settings]]
+key = "position_y"
+type = "number"
+min = -900
+max = 900
+step = 10
+default = 0
+label = "Vertical adjustment (positive = down)"
+
+[[settings]]
+key = "toggle_key"
+type = "key"
+default = "F9"
+label = "Toggle minimap"
+
+[[settings]]
+key = "support_status"
+type = "bool"
+default = false
+label = "Enable troubleshooting shortcut"
+description = "Off by default. Enable when reporting a problem; the shortcut writes minimap details to the game log."
+
+[[settings]]
+key = "status_key"
+type = "key"
+default = "F8"
+label = "Troubleshooting shortcut"
+
+description = "Only works when Enable troubleshooting shortcut is turned on."
+
+[[hooks."2.0.1"]]
+name = "minimap_widget"
+target = "main+0xf63760"
+word = 0xd503237f
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "minimap_texture_request"
+target = "main+0xf637ec"
+word = 0x39008509
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "minimap_render_entry"
+target = "main+0x1047940"
+word = 0xd503237f
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "minimap_update"
+target = "main+0xf633c8"
+word = 0xd503237f
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "minimap_compose"
+target = "main+0xf63658"
+word = 0x90012908
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "map_alpha_0"
+target = "main+0x1f72744"
+word = 0x320c012a
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "map_alpha_1"
+target = "main+0x1f72940"
+word = 0x320c012a
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "map_alpha_2"
+target = "main+0x1f729f0"
+word = 0xb9410668
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "map_alpha_3"
+target = "main+0x1f72bf0"
+word = 0xb9410668
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "map_enqueue"
+target = "main+0xabded8"
+word = 0xf940690a
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "map_consume"
+target = "main+0x103c3e8"
+word = 0x97fa097e
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "map_native_update"
+target = "main+0x1f72540"
+word = 0xb9414408
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "pane_draw_00"
+target = "main+0x1f5ac6c"
+word = 0xb9010409
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "pane_draw_01"
+target = "main+0x1f5b26c"
+word = 0xb9010409
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "pane_draw_02"
+target = "main+0x1f63094"
+word = 0xb9010409
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "pane_draw_03"
+target = "main+0x1f642a8"
+word = 0xb9010408
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "pane_draw_04"
+target = "main+0x1f6a028"
+word = 0xb9010408
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "pane_draw_05"
+target = "main+0x1f6a8c4"
+word = 0xb9010408
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "pane_draw_06"
+target = "main+0x1f76168"
+word = 0xb9010408
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "pane_draw_07"
+target = "main+0x1f765b4"
+word = 0xb9010408
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "pane_draw_08"
+target = "main+0x1f78030"
+word = 0xb90106a8
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "pane_draw_09"
+target = "main+0x1f78124"
+word = 0xb9010408
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "pane_draw_10"
+target = "main+0x1f7aa2c"
+word = 0xb9010409
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "pane_draw_11"
+target = "main+0x1f7fe48"
+word = 0xb9010409
+kind = "observe"

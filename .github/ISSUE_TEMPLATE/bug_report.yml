@@ -1,0 +1,36 @@
+name: Bug report or platform test
+description: Report a Minimap issue or Linux/macOS test result.
+title: "[Platform] Short description"
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Mod version
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Operating system and CPU
+      options:
+        - Windows x64
+        - Linux x64
+        - macOS Apple Silicon
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: host
+    attributes:
+      label: Host, host version and game version
+      placeholder: Pokopia Native 1.6.7, Pokopia 2.0.1
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened?
+      description: Include your settings, steps to reproduce, expected/actual behavior, and relevant status/log lines. Successful platform test reports are welcome too.
+    validations:
+      required: true

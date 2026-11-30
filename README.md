@@ -1,0 +1,88 @@
+# Minimap
+
+A Pokopia minimap mod for Modtopia.
+
+This mod reuses Pokopia's menu map and adds it to the HUD as a minimap.
+The minimap's position and size can be configured. The map can be toggled on and off with a configurable key (default: F9).
+
+![Minimap displayed in the top-right corner during gameplay](docs/images/minimap-gameplay.png)
+
+## Download and compatibility
+
+Get Minimap from [Releases](https://github.com/John1740/modtopia-minimap/releases).
+This is a beta intended for testing.
+
+| Platform | Status |
+| --- | --- |
+| Windows x64 | Compatibility confirmed on Recompia 0.18.0 and Pokopia Native 1.6.7 |
+| Linux x64 | gameplay testing needed |
+| macOS Apple Silicon (ARM64) | gameplay testing needed |
+
+Requires **Modtopia >=0.6.2 and <1.0.0** and the supported **Pokopia 2.0.1**
+game build.
+Hosts without Modtopia cannot load this native plugin.
+
+## Install
+
+1. Download the `.pkmod` from [Releases](https://github.com/John1740/modtopia-minimap/releases).
+2. Put it in your Pokopia host's `mods` folder, or import it through the mod manager if supported.
+3. Enable and approve the mod in the host's mod manager, then launch the game.
+   The host may update its generated game code to include the required hooks.
+
+## Settings
+
+| Setting | Behavior |
+| --- | --- |
+| Enable minimap | Show or hide the gameplay minimap |
+| Minimap size (%) | 25-150%; default 60%, with 100% as the original map size |
+| Minimap corner | Top right (default) or bottom left|
+| Fine-tune position | Off by default; enables the two adjustments below |
+| Horizontal adjustment | Moves relative to the selected corner; positive is right |
+| Vertical adjustment | Moves relative to the selected corner; positive is down |
+| Toggle minimap | Configurable shortcut, F9 by default; changes visibility for this session |
+| Enable troubleshooting shortcut | Off by default; enable when reporting a problem |
+| Troubleshooting shortcut | F8 by default; writes one short status line to the host log |
+
+## Network and game content
+
+The mod makes **no network requests**, uploads no data and contains no telemetry.
+It reads and writes validated game memory through Modtopia and calls existing
+game functions to display the minimap. Normal load/toggle/error messages and
+optional troubleshooting output go to the host's existing log. The mod creates
+no profiling dumps or periodic diagnostic files.
+
+## Build from source
+
+Requires Python 3.12+ and a complete **Zig 0.17.0** toolchain. The MIT Modtopia
+SDK is vendored with its license and [provenance](vendor/modtopia/UPSTREAM.json).
+Compilation needs no game files, emulator installation, private research or
+network access once the compiler is installed.
+
+With Zig on PATH:
+
+```sh
+python build.py
+```
+
+Or provide `--zig /path/to/zig`. To download the pinned official compiler first,
+run `python scripts/fetch_zig.py`; it prints the executable path after verifying
+the published archive checksum. This optional setup step accesses ziglang.org.
+
+This builds all three binaries and creates one `.pkmod` with its checksum in
+`dist/<version>/`. Tests run for the operating system you are building on;
+other platforms need their own testing.
+
+GitHub Actions builds and tests each platform on its corresponding OS, then
+combines them into one package. Pushing a matching version tag creates a prerelease.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the release procedure.
+
+## License
+
+Copyright (c) 2026 John. Original mod code is available under the
+[MIT license](LICENSE). The vendored Modtopia SDK retains its separate MIT notice;
+its license is also included in every package.
+
+## AI disclosure
+
+This project relied heavily on AI tools for coding, debugging, and refactoring.
+A substantial portion of the code was generated or revised with AI assistance.

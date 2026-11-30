@@ -1,0 +1,91 @@
+/* SPDX-License-Identifier: MIT */
+#include <modtopia/modtopia.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+#include "overlay.h"
+
+MT_DECLARE_MOD()
+static const MtHost *host;
+static MtMod *self;
+static bool status_down;
+static uint64_t ptr(uint64_t a) {
+    uint64_t value = 0;
+    if (a) host->mem_read(a,&value,8);
+    return value;
+}
+static uint64_t layout(uint64_t widget) {
+    uint64_t ref = widget ? ptr(widget+0x38) : 0;
+    uint64_t placeable = ref ? ptr(ref+0x10) : 0;
+    uint64_t inner = placeable ? ptr(placeable+0x28) : 0;
+    return inner ? ptr(inner+0x10) : 0;
+}
+static int map_hook(MtHookCtx *ctx, void *user) {
+    uint64_t x0 = host->reg_get(ctx,0);
+    switch ((uintptr_t)user) {
+        case 0: overlay_title_native(x0); break;
+        case 1: {
+            uint64_t widget = host->reg_get(ctx,21);
+            overlay_bind(widget,layout(widget),host->reg_get(ctx,2),host->reg_get(ctx,8));
+            break;
+        }
+        case 2: overlay_render(x0); break;
+        case 3: overlay_update(x0); break;
+        case 4: overlay_composition(host->reg_get(ctx,19)); break;
+        case 5: overlay_alpha(host->reg_get(ctx,19)); break;
+        case 6: {
+            uint64_t owner = host->reg_get(ctx,8), count = host->reg_get(ctx,9);
+            uint64_t data = owner ? ptr(owner+0xd0) : 0;
+            if (count < 4096 && data && data <= UINT64_MAX-count*0x70)
+                overlay_enqueue(owner,host->reg_get(ctx,1),data+count*0x70,host->reg_get(ctx,30));
+            break;
+        }
+        case 7: overlay_consume(x0,host->reg_get(ctx,1)); break;
+        case 8: overlay_attachment(x0,host->reg_get(ctx,30)); break;
+    }
+    return MT_CONTINUE;
+}
+static int pane_hook(MtHookCtx *ctx, void *user) {
+    overlay_draw(host->reg_get(ctx,(int)(uintptr_t)user)); return MT_CONTINUE;
+}
+static int frame(MtMod *mod, const MtEvent *event, void *user) {
+    (void)mod; (void)user;
+    overlay_frame(event->frame);
+    if (!host->config_bool(self,"support_status")) {
+        status_down = false;
+        return MT_EVENT_CONTINUE;
+    }
+    const char *key = host->config_string(self,"status_key");
+    bool down = key && MT_HOST_HAS(host,key_down) && host->key_down && host->key_down(self,key);
+    if (down && !status_down) {
+        overlay_status();
+    }
+    status_down = down;
+    return MT_EVENT_CONTINUE;
+}
+MT_EXPORT int mod_init(const MtHost *h, MtMod *mod) {
+    if (!h || !MT_HOST_HAS(h,frame) || !h->log || !h->mem_read || !h->mem_write ||
+        !h->reg_get || !h->module_base || !h->hook || !h->subscribe || !h->call_guest ||
+        !h->config_bool || !h->config_number || !h->config_string) return MT_ERR_VERSION;
+    if (!h->game_version || strcmp(h->game_version,"2.0.1") || !h->game_build_id ||
+        strncmp(h->game_build_id,"76a489f3bd3642fa5e18bd83d32c98ba",32)) return MT_ERR_VERSION;
+    host = h; self = mod;
+    uint64_t base = host->module_base("main");
+    if (!base) return MT_ERR_STATE;
+    overlay_init(host,mod,base);
+    static const struct { const char *name; unsigned kind; } hooks[] = {
+        {"minimap_widget",0},{"minimap_texture_request",1},{"minimap_render_entry",2},
+        {"minimap_update",3},{"minimap_compose",4},
+        {"map_alpha_0",5},{"map_alpha_1",5},{"map_alpha_2",5},{"map_alpha_3",5},
+        {"map_enqueue",6},{"map_consume",7},{"map_native_update",8}
+    };
+    for (unsigned i=0;i<sizeof hooks/sizeof *hooks;++i)
+        if (host->hook(mod,hooks[i].name,map_hook,(void *)(uintptr_t)hooks[i].kind) != MT_OK) return MT_ERR;
+    for (unsigned i=0;i<12;++i) {
+        char name[32]; snprintf(name,sizeof name,"pane_draw_%02u",i);
+        if (host->hook(mod,name,pane_hook,(void *)(uintptr_t)(i==8?21:0)) != MT_OK) return MT_ERR;
+    }
+    if (host->subscribe(mod,"FrameStart",MT_PRIORITY_LOW,frame,NULL) != MT_OK) return MT_ERR;
+    host->log(mod,MT_LOG_INFO,"Minimap loaded.");
+    return MT_OK;
+}

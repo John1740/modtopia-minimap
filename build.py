@@ -1,0 +1,172 @@
+"""Build Minimap binaries and one multi-platform .pkmod; no game files required."""
+from pathlib import Path
+import argparse
+import hashlib
+import json
+import os
+import platform
+import shutil
+import struct
+import subprocess
+import sys
+import tomllib
+import zipfile
+
+ROOT = Path(__file__).resolve().parent
+TARGETS = {
+    "windows-x64": ("x86_64-windows-gnu", "mod.dll"),
+    "linux-x64": ("x86_64-linux-gnu.2.31", "mod.so"),
+    "macos-arm64": ("aarch64-macos.11.0", "mod.dylib"),
+}
+
+
+def native_target():
+    machine = platform.machine().lower()
+    return {("win32", "amd64"): "windows-x64", ("win32", "x86_64"): "windows-x64",
+            ("linux", "x86_64"): "linux-x64", ("darwin", "arm64"): "macos-arm64",
+            ("darwin", "aarch64"): "macos-arm64"}.get((sys.platform, machine))
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def check_binary(binary, target):
+    if target == "windows-x64":
+        assert binary[:2] == b"MZ"
+        pe = struct.unpack_from("<I", binary, 0x3c)[0]
+        assert binary[pe:pe+4] == b"PE\0\0" and struct.unpack_from("<H", binary, pe+4)[0] == 0x8664
+    elif target == "linux-x64":
+        assert binary[:6] == b"\x7fELF\x02\x01" and struct.unpack_from("<H", binary, 18)[0] == 62
+    else:
+        assert struct.unpack_from("<II", binary)[0:2] == (0xfeedfacf, 0x100000c)
+    assert all(name in binary for name in (b"mod_init", b"modtopia_api_version"))
+    assert b"minimap-release-profile.jsonl" not in binary and b"minimap-diagnostics.jsonl" not in binary
+    for path in (str(ROOT), ROOT.as_posix()):
+        assert path.encode() not in binary, "Build directory must not be embedded in the library"
+
+
+def build_inputs():
+    paths = [ROOT / name for name in ("mod.toml", "README.md", "LICENSE", "build.py",
+             "tests/test_host.c", "scripts/toolchain.json", "vendor/modtopia/UPSTREAM.json",
+             "vendor/modtopia/LICENSE", "vendor/modtopia/include/modtopia/modtopia.h")]
+    paths += sorted((ROOT / "src").glob("*"))
+    return {p.relative_to(ROOT).as_posix(): sha256(p.read_bytes()) for p in paths if p.is_file()}
+
+
+def metadata():
+    source = (ROOT / "mod.toml").read_bytes()
+    mod = tomllib.loads(source.decode())
+    assert mod["id"] == "minimap" and mod["name"] == "Minimap" and mod["authors"] == ["John"]
+    assert mod["platforms"] == list(TARGETS)
+    assert len(mod["hooks"]["2.0.1"]) == 24 and mod["loader"] == ">=0.6.2 <1.0.0"
+    settings = {s["key"]: s for s in mod["settings"]}
+    assert settings["map_scale"]["default"] == 60 and settings["map_corner"]["default"] == "Top right"
+    assert settings["manual_offset"]["default"] is False and settings["support_status"]["default"] is False
+    provenance = json.loads((ROOT / "vendor/modtopia/UPSTREAM.json").read_text())
+    for entry in provenance["files"]:
+        assert sha256((ROOT / "vendor/modtopia" / entry["file"]).read_bytes()) == entry["sha256"]
+    return source, mod
+
+
+def build_target(zig, target, directory, mod, inputs, skip_tests):
+    out = directory / target
+    out.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ, ZIG_GLOBAL_CACHE_DIR=str(ROOT / "build/zig-global"),
+               ZIG_LOCAL_CACHE_DIR=str(ROOT / "build/zig-local"))
+    def run(*command):
+        subprocess.run([str(x) for x in command], cwd=ROOT, env=env, check=True)
+    flags = ["-target", TARGETS[target][0], "-std=c11", "-O2", "-g0", "-s",
+             f"-ffile-prefix-map={ROOT}=.", "-Wall", "-Wextra", "-Werror", "-I", ROOT / "vendor/modtopia/include"]
+    libraries = [] if target == "windows-x64" else ["-lm"]
+    binary = out / TARGETS[target][1]
+    link_flags = ["-Wl,-install_name,@rpath/mod.dylib"] if target == "macos-arm64" else []
+    run(zig, "cc", *flags, "-shared", ROOT / "src/mod.c", ROOT / "src/overlay.c", *libraries, *link_flags, "-o", binary)
+    check_binary(binary.read_bytes(), target)
+    tested = False
+    if not skip_tests and target == native_target():
+        test = out / ("test_host.exe" if sys.platform == "win32" else "test_host")
+        test_libs = ["-ldl"] if sys.platform == "linux" else []
+        run(zig, "cc", *flags, ROOT / "tests/test_host.c", *test_libs, "-o", test)
+        for mode in ((), ("newer-host",), ("wrong-build",), ("old-api",)):
+            run(test, binary, out, *mode)
+        assert not list(out.glob("*.jsonl")), "Normal release must not create profiling files"
+        tested = True
+    report = {"version": mod["version"], "target": target, "binary": binary.name,
+              "binary_sha256": sha256(binary.read_bytes()), "build_inputs": inputs,
+              "toolchain": subprocess.check_output([zig, "version"], text=True).strip(),
+              "synthetic_runtime_tests": tested, "gameplay_tested": False}
+    (out / "validation.json").write_bytes((json.dumps(report, indent=2) + "\n").encode())
+    print(f"Built {target}; native runtime tests: {'PASS' if tested else 'not run on this host'}")
+
+
+def package(directory, output, source, mod, inputs, require_native_tests=False):
+    files = {"mod.toml": source, "LICENSE": (ROOT / "LICENSE").read_bytes(),
+             "README.md": (ROOT / "README.md").read_bytes(),
+             "licenses/Modtopia-LICENSE": (ROOT / "vendor/modtopia/LICENSE").read_bytes()}
+    reports = {}
+    for target, (_, name) in TARGETS.items():
+        out = directory / target
+        report = json.loads((out / "validation.json").read_text())
+        assert report["target"] == target and report["version"] == mod["version"], f"Wrong target/version: {target}"
+        assert report["build_inputs"] == inputs, f"Stale or mismatched build inputs: {target}; rebuild this target"
+        binary = (out / name).read_bytes()
+        assert report["binary"] == name and sha256(binary) == report["binary_sha256"], f"Binary hash mismatch: {target}"
+        check_binary(binary, target)
+        files[f"bin/{target}/{name}"] = binary
+        reports[target] = report
+    assert len({r["toolchain"] for r in reports.values()}) == 1, "Targets must use the same compiler version"
+    if require_native_tests:
+        assert all(r["synthetic_runtime_tests"] for r in reports.values()), "Every target must pass native tests for CI publication"
+    output.mkdir(parents=True, exist_ok=True)
+    path = output / f'minimap-{mod["version"]}.pkmod'
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for name, data in sorted(files.items()):
+            info = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
+            info.create_system = 3
+            info.external_attr = 0o100644 << 16
+            archive.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED)
+    with zipfile.ZipFile(path) as archive:
+        assert len(files) == 7 and set(archive.namelist()) == set(files) and archive.testzip() is None
+        assert tomllib.loads(archive.read("mod.toml").decode())["platforms"] == list(TARGETS)
+        for target, (_, name) in TARGETS.items():
+            assert sha256(archive.read(f"bin/{target}/{name}")) == reports[target]["binary_sha256"]
+    digest = sha256(path.read_bytes())
+    report = {"version": mod["version"], "package": path.name, "sha256": digest,
+              "platforms": list(TARGETS), "hooks": 24, "sdk_api": "0.6", "loader_requirement": mod["loader"],
+              "build_inputs": inputs, "binaries": {target: {k: r[k] for k in
+                  ("binary_sha256", "synthetic_runtime_tests", "gameplay_tested", "toolchain")}
+                  for target, r in reports.items()}, "package_files": sorted(files)}
+    (output / "validation.json").write_bytes((json.dumps(report, indent=2) + "\n").encode())
+    path.with_suffix(".pkmod.sha256").write_bytes(f"{digest}  {path.name}\n".encode("ascii"))
+    print(json.dumps(report, indent=2))
+    return path
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--zig", default=shutil.which("zig"), help="Zig executable (tested with 0.17.0)")
+    parser.add_argument("--target", choices=TARGETS, help="Build/test one binary only (for CI); no package is produced")
+    parser.add_argument("--package-only", action="store_true", help="Combine existing, matching builds into one package; no compiler required")
+    parser.add_argument("--build-dir", type=Path, default=ROOT / "build", help="Directory containing per-target binaries/reports")
+    parser.add_argument("--out-dir", type=Path, help="Package output directory (default: dist/<version>)")
+    parser.add_argument("--require-native-tests", action="store_true", help="Require native runtime tests for every input binary (CI packaging)")
+    parser.add_argument("--skip-tests", action="store_true", help="Skip native tests; no runtime validation claim")
+    args = parser.parse_args()
+    if args.target and args.package_only:
+        parser.error("--target and --package-only cannot be combined")
+    source, mod = metadata()
+    inputs = build_inputs()
+    directory = args.build_dir.resolve()
+    if not args.package_only:
+        if not args.zig:
+            parser.error("Install Zig 0.17.0, use scripts/fetch_zig.py, or provide --zig")
+        zig = str(Path(args.zig).resolve())
+        for target in ([args.target] if args.target else TARGETS):
+            build_target(zig, target, directory, mod, inputs, args.skip_tests)
+    if not args.target:
+        package(directory, (args.out_dir or ROOT / "dist" / mod["version"]).resolve(), source, mod, inputs, args.require_native_tests)
+
+
+if __name__ == "__main__":
+    main()

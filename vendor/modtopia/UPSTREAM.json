@@ -1,0 +1,17 @@
+{
+  "source": "https://downloads.pokopia-native.workers.dev/1.6.7/pokopia-native-1.6.7-source.zip",
+  "version": "Pokopia Native 1.6.7 / Modtopia 0.6.2 / SDK API 0.6",
+  "archive_sha256": "8aff6feef8462cd3ba79eb83069183a4b851c799a296de16199df20a0c36b518",
+  "files": [
+    {
+      "file": "include/modtopia/modtopia.h",
+      "archive_path": "pokopia-native-1.6.7/windows/src/modtopia/sdk/include/modtopia/modtopia.h",
+      "sha256": "0a86c474cefce029243bf25929fb2b087a62bbb181582d1102b8ae3f7b14ad7d"
+    },
+    {
+      "file": "LICENSE",
+      "archive_path": "pokopia-native-1.6.7/windows/src/modtopia/LICENSE",
+      "sha256": "25fb876888e90df6b947efbd6dea0de69e12c6e822bd7e2d95548e9aa9f83806"
+    }
+  ]
+}
