@@ -1,6 +1,6 @@
 id = "minimap"
 name = "Minimap"
-version = "0.2.0"
+version = "0.2.1"
 authors = ["John"]
 description = "Outdoor minimap with player-follow zoom, adjustable size and corner placement. No network access."
 license = "MIT"
@@ -88,6 +88,13 @@ type = "key"
 default = "F10"
 label = "Toggle zoom"
 description = "Switch between the full map and the player-centred zoomed view. Starts zoomed."
+
+[[settings]]
+key = "extended_log"
+type = "bool"
+default = false
+label = "Extended troubleshooting log"
+description = "For testing: periodically records settings, zoom failures and icon resources to the regular game log. No network access."
 
 [[settings]]
 key = "support_status"
@@ -259,3 +266,15 @@ name = "pokemon_expand"
 target = "main+0xf6594c"
 word = 0x910033e0
 kind = "take_over"
+
+[[hooks."2.0.1"]]
+name = "diag_icon_resource"
+target = "main+0xf667b8"
+word = 0xf90003e0
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "diag_ui_texture"
+target = "main+0x1f658b8"
+word = 0x79406f08
+kind = "observe"

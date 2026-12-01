@@ -6,6 +6,7 @@ private diagnostics source is needed to compile it or run synthetic tests.
 - `src/mod.c`: Modtopia entry point, hook registration, configurable shortcuts.
 - `src/overlay.c`: minimap lifecycle, native transforms, marker adjustments,
   localized label and drawing-priority ownership/restoration.
+- `src/triage.c`: optional beta troubleshooting with bounded sampling and rate-limited output to the host log.
 - `tests/test_host.c`: synthetic host and fake game-memory scenarios; loads the
   actual native plugin using the platform's library loader.
 - `build.py`: compiler invocation, SDK checksum verification, native tests and

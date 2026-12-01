@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1
+
+- Keep player-follow zoom active at texture edges instead of reverting to the full map. The outermost terrain pixels stretch beyond the boundary.
+- Add Extended troubleshooting log, off by default, for periodic crash-investigation context in the existing game log.
+- Known issue: Show all Pokemon may cause crashes on Recompia 0.21.0; this release adds diagnostics and does not claim a crash fix.
+
 ## 0.2.0
 
 - Add an optional Show all Pokemon setting for the gameplay minimap, off by default.

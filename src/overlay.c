@@ -7,6 +7,7 @@
  * are read-only; native lifecycle functions manage the captured canvas.
  */
 #include "overlay.h"
+#include "triage.h"
 #include <stdatomic.h>
 #include <string.h>
 #include <math.h>
@@ -652,7 +653,7 @@ void overlay_zoom_uv(uint64_t subject, uint64_t pane, uint64_t vertex,
     bool want = state.zoom_enabled && state.active && state.ready &&
         subject == state.widget + 0x30 && context_ready() &&
         rd(state.widget + 0xa4,&phase,4) && phase == 0;
-    if (!want) { leave(); return; }
+    if (!want) { triage_zoom("inactive-menu-or-toggle",NULL,NULL,NULL,NULL,0);leave(); return; }
     if (vertex == 0) {
         state.zoom_valid = false; state.zoom_center_valid = false;
         uint64_t widget=state.widget, layout=state.layout;
@@ -666,7 +667,7 @@ void overlay_zoom_uv(uint64_t subject, uint64_t pane, uint64_t vertex,
             valid=isfinite(origin[i]) && isfinite(extent[i]) && extent[i]>1 && extent[i]<10000000 &&
                 isfinite(texture[i]) && texture[i]>1 && texture[i]<10000000;
         leave();
-        if (!valid) return;
+        if (!valid) { triage_zoom("getter-or-extent",NULL,NULL,NULL,NULL,0);return; }
         MtCall call={0};call.x[0]=player;
         int result=host->call_guest(getter,&call);
         float position[3];
@@ -674,6 +675,7 @@ void overlay_zoom_uv(uint64_t subject, uint64_t pane, uint64_t vertex,
         for (unsigned i=0;i<3 && valid;++i) valid=isfinite(position[i]) && fabsf(position[i])<10000000;
         while (!enter()) platform_yield();
         if (!valid || state.widget!=widget || state.layout!=layout || !context_ready()) {
+            triage_zoom("player-or-context",NULL,NULL,NULL,NULL,0);
             ++state.zoom_errors;leave();return;
         }
         /* Native centred-Y is inverted again by ab55a8 when requests
@@ -681,16 +683,21 @@ void overlay_zoom_uv(uint64_t subject, uint64_t pane, uint64_t vertex,
         double configured=host->config_number(state.mod,"map_zoom");
         float zoom=isfinite(configured)?(float)fmax(1.0,fmin(3.0,configured)):1.75f;
         state.zoom_factor=zoom; state.icon_factor=1.0f+(zoom-1.0f)*0.5f;
+        triage_zoom("calculating",position,origin,extent,texture,zoom);
         float delta[2]={position[0]-origin[0],position[2]-origin[1]};
+        bool outside=false;
         for (unsigned i=0;i<2;++i) {
             float centre=0.5f+delta[i]/texture[i], half=extent[i]/texture[i]/(2.0f*zoom);
-            if (!isfinite(centre) || !isfinite(half) || half<=0 || centre-half<0 || centre+half>1) {
+            outside |= centre-half<0 || centre+half>1;
+            if (!isfinite(centre) || !isfinite(half) || half<=0 || half>4 || fabsf(centre)>8) {
+                triage_zoom("invalid-crop",position,origin,extent,texture,zoom);
                 ++state.zoom_errors;leave();return;
             }
             state.zoom_offset[i]=delta[i]/extent[i]*512.0f;
             for (unsigned v=0;v<4;++v) state.zoom_uv[v][i]=centre+(((v>>i)&1)?half:-half);
         }
         state.zoom_valid=true;
+        triage_zoom(outside?"applied-outside":"applied",position,origin,extent,texture,zoom);
     }
     if (state.zoom_valid && state.zoom_enabled) {
         float original[2];
@@ -728,6 +735,10 @@ void overlay_frame(uint64_t frame) {
     if (state.valid && !state.ready) {
         /* A new area, save, or renderer needs a new bind event. */
         restore(); state.valid = false;
+    }
+    if (triage_enabled()) {
+        uint32_t diagnostic_phase=UINT32_MAX;rd(state.widget+0xa4,&diagnostic_phase,4);
+        triage_view(state.zoom_enabled,state.zoom_valid,state.active,diagnostic_phase);
     }
     state.natural_alpha = 255;
     if (state.ready) {
@@ -984,7 +995,9 @@ void overlay_pokemon_expand(MtHookCtx *ctx) {
         uint64_t vector=ptr(manager+0x2b8);
         if (vector && vector<=UINT64_MAX-index*2 &&
             rd(vector+index*2,&live_handle,2) && handle==live_handle && !(flags&1)) {
-            if (host->reg_set(ctx,28,(uint32_t)flags|1u)!=MT_OK) ++state.marker_errors;
+            int result=host->reg_set(ctx,28,(uint32_t)flags|1u);
+            triage_expand(result==MT_OK);
+            if (result!=MT_OK) ++state.marker_errors;
         }
     }
     leave();

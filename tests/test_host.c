@@ -44,6 +44,9 @@ static char directory[2048];
 static bool key_down_now, collect = true, show_map, toggle_now;
 static unsigned position_writes, status_messages;
 static bool support_status, fail_order, zoom_key, zoom_scenario;
+static bool extended_log;
+static bool saw_crop_rejection,saw_applied,saw_bad_pointer;
+static unsigned trace_reports;
 static bool pokemon_markers, allow_register_override, fail_register_override;
 static unsigned order_calls;
 static bool transform_scenario;
@@ -173,7 +176,9 @@ static int call_guest(uint64_t a, MtCall *regs) {
 }
 static uint64_t reg_get(MtHookCtx *ctx, int reg) { assert(reg >= 0 && reg < 34); return ctx->regs[reg]; }
 static uint64_t module_base(const char *name) { return !strcmp(name, "main") ? MAIN : 0; }
-static void log_line(MtMod *m, int level, const char *line) { (void)m; (void)level; if (!strncmp(line,"Minimap status:",15)) ++status_messages; puts(line); }
+static void log_line(MtMod *m, int level, const char *line) { (void)m; (void)level; if (!strncmp(line,"Minimap status:",15)) ++status_messages; if(strstr(line,"MinimapTrace v=")){++trace_reports;if(strstr(line,"reason=applied-outside"))saw_crop_rejection=true;if(strstr(line,"reason=applied"))saw_applied=true;}
+    if(strstr(line,"MinimapTrace suspicious-ui-texture"))saw_bad_pointer=true;
+    puts(line); }
 static int hook(MtMod *m, const char *name, MtHookFn fn, void *user) {
     (void)m; assert(nhooks < 32);
     snprintf(hooks[nhooks].name, sizeof hooks[nhooks].name, "%s", name);
@@ -184,6 +189,7 @@ static int subscribe(MtMod *m, const char *event, int priority, MtEventFn fn, vo
 }
 static int config_bool(MtMod *m, const char *key) {
     (void)m;
+    if (!strcmp(key, "extended_log")) return extended_log;
     if (!strcmp(key, "pokemon_markers")) return pokemon_markers;
     if (!strcmp(key, "support_status")) return support_status;
     if (!strcmp(key, "manual_offset")) return manual_offset;
@@ -728,6 +734,34 @@ static void overlay_scenario(void) {
     player_zoom[0]=110.25f;put(HEAP+0x1c1000,player_zoom,12);
     invoke_ctx("map_zoom_uv",&uv);
     assert(fabsf(*(float *)mapped(uv.regs[3],4)-0.430125f)<0.00001f);
+    support_status=true;extended_log=true;step(1180,false);
+    map_zoom=1.5;player_zoom[0]=700;put(HEAP+0x1c1000,player_zoom,12);
+    uv_writes=writes;invoke_ctx("map_zoom_uv",&uv);assert(writes==uv_writes+1);
+    step(1180,true);assert(saw_crop_rejection);
+    step(1180,false);map_zoom=2;invoke_ctx("map_zoom_uv",&uv);assert(writes==uv_writes+2);
+    step(1180,true);assert(saw_applied);
+    /* Full four-vertex crop beyond each texture edge retains its width and
+       follows both axes without clamping individual UVs or distorting terrain. */
+    const float edge_positions[4][3]={{1800,0,0},{-1800,0,0},{0,0,1800},{0,0,-1800}};
+    for(unsigned edge=0;edge<4;++edge) {
+        put(HEAP+0x1c1000,edge_positions[edge],12);
+        for(unsigned v=0;v<4;++v) {
+            uv.regs[2]=v;uv.regs[30]=MAIN+uv_returns[v];
+            invoke_ctx("map_zoom_uv",&uv);float *value=mapped(uv.regs[3],8);
+            float ex=0.5f+edge_positions[edge][0]/2000+(v&1?0.125f:-0.125f);
+            float ey=0.5f+edge_positions[edge][2]/2000+(v&2?0.125f:-0.125f);
+            assert(fabsf(value[0]-ex)<0.00001f && fabsf(value[1]-ey)<0.00001f);
+        }
+    }
+    uv.regs[2]=0;uv.regs[30]=MAIN+uv_returns[0];
+    player_zoom[0]=110.25f;put(HEAP+0x1c1000,player_zoom,12);
+    MtHookCtx bad_texture={0};bad_texture.regs[24]=0x800000008ull;
+    unsigned no_writes=writes,no_calls=guest_calls;
+    invoke_ctx("diag_ui_texture",&bad_texture);assert(saw_bad_pointer);
+    assert(writes==no_writes && guest_calls==no_calls);
+    support_status=false;extended_log=false;step(1180,false);unsigned reports_before=trace_reports;
+    invoke_ctx("diag_ui_texture",&bad_texture);step(1180,false);assert(trace_reports==reports_before);
+    puts("Edge zoom: 1.5x and 2x both apply at the old rejection boundary; suspicious UI pointer logged read-only; logging-off stops periodic output: PASS");
     zoom_key=true;step(1180,false);zoom_key=false;step(1180,false);
     uv_writes=writes;invoke_ctx("map_zoom_uv",&uv);assert(writes==uv_writes);
     /* Remapping the independent zoom key works and a held key toggles once. */
@@ -843,13 +877,13 @@ int main(int argc, char **argv) {
                 .config_bool = config_bool, .config_number = config_number, .config_string = config_string,
                 .frame = frame, .data_dir = data_dir, .key_down = key_down};
     if (argc > 3 && !strcmp(argv[3],"pokemon-test")) {
-        assert(init(&h,&mod)==MT_OK && nhooks==26);pokemon_scenario();unload_module(library);return 0;
+        assert(init(&h,&mod)==MT_OK && nhooks==28);pokemon_scenario();unload_module(library);return 0;
     }
     if (argc > 3 && !strcmp(argv[3],"newer-host")) {
         /* API 0.7 appends save_identity; API 0.6 mods must use only the prefix. */
         struct { MtHost host; void *save_identity; } newer = {h, NULL};
         newer.host.size = sizeof newer; newer.host.api_version = 7;
-        assert(init(&newer.host,&mod) == MT_OK && nhooks == 26);
+        assert(init(&newer.host,&mod) == MT_OK && nhooks == 28);
         overlay_scenario(); unload_module(library);
         puts("API 0.6 plugin on API 0.7 extended host: PASS"); return 0;
     }
@@ -860,6 +894,6 @@ int main(int argc, char **argv) {
         assert(init(&h,&mod) == MT_ERR_VERSION && !nhooks && !frame_handler);
         puts("Unsupported build/API rejected: PASS"); return 0;
     }
-    assert(init(&h,&mod) == MT_OK && nhooks == 26);
+    assert(init(&h,&mod) == MT_OK && nhooks == 28);
     overlay_scenario(); unload_module(library); return 0;
 }

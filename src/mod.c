@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "overlay.h"
+#include "triage.h"
 
 MT_DECLARE_MOD()
 static const MtHost *host;
@@ -63,6 +64,7 @@ static int pane_hook(MtHookCtx *ctx, void *user) {
 }
 static int frame(MtMod *mod, const MtEvent *event, void *user) {
     (void)mod; (void)user;
+    triage_frame(event->frame,false);
     overlay_frame(event->frame);
     if (!host->config_bool(self,"support_status")) {
         status_down = false;
@@ -72,6 +74,7 @@ static int frame(MtMod *mod, const MtEvent *event, void *user) {
     bool down = key && MT_HOST_HAS(host,key_down) && host->key_down && host->key_down(self,key);
     if (down && !status_down) {
         overlay_status();
+        if (triage_enabled()) triage_frame(event->frame,true);
     }
     status_down = down;
     return MT_EVENT_CONTINUE;
@@ -87,6 +90,7 @@ MT_EXPORT int mod_init(const MtHost *h, MtMod *mod) {
     if (!base) return MT_ERR_STATE;
     main_base=base;
     overlay_init(host,mod,base);
+    triage_init(host,mod);
     static const struct { const char *name; unsigned kind; } hooks[] = {
         {"minimap_widget",0},{"minimap_texture_request",1},{"minimap_render_entry",2},
         {"minimap_update",3},{"minimap_compose",4},
@@ -99,6 +103,8 @@ MT_EXPORT int mod_init(const MtHost *h, MtMod *mod) {
         char name[32]; snprintf(name,sizeof name,"pane_draw_%02u",i);
         if (host->hook(mod,name,pane_hook,(void *)(uintptr_t)(i==8?21:0)) != MT_OK) return MT_ERR;
     }
+    if (host->hook(mod,"diag_icon_resource",triage_hook,(void *)0)!=MT_OK ||
+        host->hook(mod,"diag_ui_texture",triage_hook,(void *)1)!=MT_OK) return MT_ERR;
     if (host->subscribe(mod,"FrameStart",MT_PRIORITY_LOW,frame,NULL) != MT_OK) return MT_ERR;
     host->log(mod,MT_LOG_INFO,"Minimap loaded.");
     return MT_OK;
