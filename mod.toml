@@ -1,8 +1,8 @@
 id = "minimap"
 name = "Minimap"
-version = "0.1.1"
+version = "0.2.0"
 authors = ["John"]
-description = "Persistent outdoor minimap with scale, corner placement, and localized region names. No network access."
+description = "Outdoor minimap with player-follow zoom, adjustable size and corner placement. No network access."
 license = "MIT"
 loader = ">=0.6.2 <1.0.0"
 game = ["2.0.1"]
@@ -27,12 +27,29 @@ default = 60
 label = "Minimap size (%)"
 
 [[settings]]
+key = "pokemon_markers"
+type = "bool"
+default = false
+label = "Show all Pokemon"
+description = "Show Pokemon on the minimap even when they do not have an active request."
+
+[[settings]]
+key = "map_zoom"
+type = "number"
+min = 1
+max = 3
+step = 0.25
+default = 1.75
+label = "Map zoom"
+description = "Magnification in the zoomed view. The minimap frame stays the same size."
+
+[[settings]]
 key = "map_corner"
 type = "choice"
 choices = ["Top right", "Bottom left"]
 default = "Top right"
 label = "Minimap corner"
-description = "Uses 6 native UI units of padding around the scaled frame. Menu layout stays original."
+description = "Place the minimap in the selected corner with a small margin."
 
 [[settings]]
 key = "manual_offset"
@@ -64,6 +81,13 @@ key = "toggle_key"
 type = "key"
 default = "F9"
 label = "Toggle minimap"
+
+[[settings]]
+key = "zoom_key"
+type = "key"
+default = "F10"
+label = "Toggle zoom"
+description = "Switch between the full map and the player-centred zoomed view. Starts zoomed."
 
 [[settings]]
 key = "support_status"
@@ -223,3 +247,15 @@ name = "pane_draw_11"
 target = "main+0x1f7fe48"
 word = 0xb9010409
 kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "map_zoom_uv"
+target = "main+0xa7ece0"
+word = 0xd503237f
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "pokemon_expand"
+target = "main+0xf6594c"
+word = 0x910033e0
+kind = "take_over"

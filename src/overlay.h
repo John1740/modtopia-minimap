@@ -12,8 +12,10 @@ void overlay_update(uint64_t widget);
 void overlay_title_native(uint64_t widget);
 void overlay_composition(uint64_t widget);
 void overlay_alpha(uint64_t pane);
-void overlay_enqueue(uint64_t owner, uint64_t description, uint64_t destination, uint64_t caller);
+void overlay_enqueue(uint64_t owner, uint64_t description, uint64_t destination, uint64_t caller, const float *anchor);
 void overlay_consume(uint64_t owner, uint64_t request);
 void overlay_attachment(uint64_t subject, uint64_t caller);
 void overlay_status(void);
+void overlay_pokemon_expand(MtHookCtx *ctx);
+void overlay_zoom_uv(uint64_t subject, uint64_t pane, uint64_t vertex, uint64_t values, uint64_t caller, uint64_t stack);
 #endif

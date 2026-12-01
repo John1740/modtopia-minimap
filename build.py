@@ -40,6 +40,7 @@ def check_binary(binary, target):
         raise ValueError(f"Unsupported target: {target}")
     assert all(name in binary for name in (b"mod_init", b"modtopia_api_version"))
     assert b"minimap-release-profile.jsonl" not in binary and b"minimap-diagnostics.jsonl" not in binary
+    assert b"PokemonDiag" not in binary, "Private Pokemon diagnostics must not ship"
     for path in (str(ROOT), ROOT.as_posix()):
         assert path.encode() not in binary, "Build directory must not be embedded in the library"
 
@@ -57,9 +58,12 @@ def metadata():
     mod = tomllib.loads(source.decode())
     assert mod["id"] == "minimap" and mod["name"] == "Minimap" and mod["authors"] == ["John"]
     assert mod["platforms"] == list(TARGETS)
-    assert len(mod["hooks"]["2.0.1"]) == 24 and mod["loader"] == ">=0.6.2 <1.0.0"
+    assert len(mod["hooks"]["2.0.1"]) == 26 and mod["loader"] == ">=0.6.2 <1.0.0"
     settings = {s["key"]: s for s in mod["settings"]}
     assert settings["map_scale"]["default"] == 60 and settings["map_corner"]["default"] == "Top right"
+    assert settings["map_zoom"]["default"] == 1.75 and settings["map_zoom"]["min"] == 1 and settings["map_zoom"]["max"] == 3
+    assert settings["pokemon_markers"]["default"] is False
+    assert settings["zoom_key"]["default"] == "F10"
     assert settings["manual_offset"]["default"] is False and settings["support_status"]["default"] is False
     provenance = json.loads((ROOT / "vendor/modtopia/UPSTREAM.json").read_text())
     for entry in provenance["files"]:
@@ -85,7 +89,7 @@ def build_target(zig, target, directory, mod, inputs, skip_tests):
         test = out / ("test_host.exe" if sys.platform == "win32" else "test_host")
         test_libs = ["-ldl"] if sys.platform == "linux" else []
         run(zig, "cc", *flags, ROOT / "tests/test_host.c", *test_libs, "-o", test)
-        for mode in ((), ("newer-host",), ("wrong-build",), ("old-api",)):
+        for mode in ((), ("newer-host",), ("wrong-build",), ("old-api",), ("pokemon-test",)):
             run(test, binary, out, *mode)
         assert not list(out.glob("*.jsonl")), "Normal release must not create profiling files"
         tested = True
@@ -130,7 +134,7 @@ def package(directory, output, source, mod, inputs, require_native_tests=False):
             assert sha256(archive.read(f"bin/{target}/{name}")) == reports[target]["binary_sha256"]
     digest = sha256(path.read_bytes())
     report = {"version": mod["version"], "package": path.name, "sha256": digest,
-              "platforms": list(TARGETS), "hooks": 24, "sdk_api": "0.6", "loader_requirement": mod["loader"],
+              "platforms": list(TARGETS), "hooks": 26, "sdk_api": "0.6", "loader_requirement": mod["loader"],
               "build_inputs": inputs, "binaries": {target: {k: r[k] for k in
                   ("binary_sha256", "synthetic_runtime_tests", "gameplay_tested", "toolchain")}
                   for target, r in reports.items()}, "package_files": sorted(files)}

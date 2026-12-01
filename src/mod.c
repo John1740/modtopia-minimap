@@ -8,6 +8,7 @@
 MT_DECLARE_MOD()
 static const MtHost *host;
 static MtMod *self;
+static uint64_t main_base;
 static bool status_down;
 static uint64_t ptr(uint64_t a) {
     uint64_t value = 0;
@@ -36,12 +37,24 @@ static int map_hook(MtHookCtx *ctx, void *user) {
         case 6: {
             uint64_t owner = host->reg_get(ctx,8), count = host->reg_get(ctx,9);
             uint64_t data = owner ? ptr(owner+0xd0) : 0;
+            uint64_t caller=host->reg_get(ctx,30);
+            float anchor[2], v9[4], v10[4]; const float *point=NULL;
+            /* These two native callers retain their world anchors in v9/v10.
+               Read only; the heading offset is already in the request centre. */
+            if ((caller==main_base+0xf6455c || caller==main_base+0xf663e8) &&
+                MT_HOST_HAS(host,vreg_get) && host->vreg_get &&
+                host->vreg_get(ctx,9,v9)==MT_OK && host->vreg_get(ctx,10,v10)==MT_OK) {
+                bool cone=caller==main_base+0xf6455c;
+                anchor[0]=cone?v10[0]:v9[0]; anchor[1]=cone?v9[0]:v10[0]; point=anchor;
+            }
             if (count < 4096 && data && data <= UINT64_MAX-count*0x70)
-                overlay_enqueue(owner,host->reg_get(ctx,1),data+count*0x70,host->reg_get(ctx,30));
+                overlay_enqueue(owner,host->reg_get(ctx,1),data+count*0x70,caller,point);
             break;
         }
+        case 10: overlay_pokemon_expand(ctx); break;
         case 7: overlay_consume(x0,host->reg_get(ctx,1)); break;
         case 8: overlay_attachment(x0,host->reg_get(ctx,30)); break;
+        case 9: overlay_zoom_uv(x0,host->reg_get(ctx,1),host->reg_get(ctx,2),host->reg_get(ctx,3),host->reg_get(ctx,30),host->reg_get(ctx,MT_REG_SP)); break;
     }
     return MT_CONTINUE;
 }
@@ -65,19 +78,20 @@ static int frame(MtMod *mod, const MtEvent *event, void *user) {
 }
 MT_EXPORT int mod_init(const MtHost *h, MtMod *mod) {
     if (!h || !MT_HOST_HAS(h,frame) || !h->log || !h->mem_read || !h->mem_write ||
-        !h->reg_get || !h->module_base || !h->hook || !h->subscribe || !h->call_guest ||
+        !h->reg_get || !h->reg_set || !h->module_base || !h->hook || !h->subscribe || !h->call_guest ||
         !h->config_bool || !h->config_number || !h->config_string) return MT_ERR_VERSION;
     if (!h->game_version || strcmp(h->game_version,"2.0.1") || !h->game_build_id ||
         strncmp(h->game_build_id,"76a489f3bd3642fa5e18bd83d32c98ba",32)) return MT_ERR_VERSION;
     host = h; self = mod;
     uint64_t base = host->module_base("main");
     if (!base) return MT_ERR_STATE;
+    main_base=base;
     overlay_init(host,mod,base);
     static const struct { const char *name; unsigned kind; } hooks[] = {
         {"minimap_widget",0},{"minimap_texture_request",1},{"minimap_render_entry",2},
         {"minimap_update",3},{"minimap_compose",4},
         {"map_alpha_0",5},{"map_alpha_1",5},{"map_alpha_2",5},{"map_alpha_3",5},
-        {"map_enqueue",6},{"map_consume",7},{"map_native_update",8}
+        {"map_enqueue",6},{"map_consume",7},{"map_native_update",8},{"map_zoom_uv",9},{"pokemon_expand",10}
     };
     for (unsigned i=0;i<sizeof hooks/sizeof *hooks;++i)
         if (host->hook(mod,hooks[i].name,map_hook,(void *)(uintptr_t)hooks[i].kind) != MT_OK) return MT_ERR;

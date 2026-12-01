@@ -3,7 +3,8 @@
 A Pokopia minimap mod for Modtopia.
 
 This mod reuses Pokopia's menu map and adds it to the HUD as a minimap.
-The minimap's position and size can be configured. The map can be toggled on and off with a configurable key (default: F9).
+The minimap's position, size and zoom can be configured. The map can be toggled on and off (default: F9) and you can toggle between the zoom and the full map (default: F10). The map can also show the position of all pokemon (default: off).
+
 
 ![Minimap displayed in the top-right corner during gameplay](docs/images/minimap-gameplay.png)
 
@@ -36,13 +37,16 @@ Hosts without Modtopia cannot load this native plugin.
 | --- | --- |
 | Enable minimap | Show or hide the gameplay minimap |
 | Minimap size (%) | 25-150%; default 60%, with 100% as the original map size |
+| Show all Pokemon | Off by default; also show Pokemon without an active request |
+| Map zoom | 1-3x; default 1.75x. Zooms around the player without changing the frame size |
 | Minimap corner | Top right (default) or bottom left|
 | Fine-tune position | Off by default; enables the two adjustments below |
 | Horizontal adjustment | Moves relative to the selected corner; positive is right |
 | Vertical adjustment | Moves relative to the selected corner; positive is down |
 | Toggle minimap | Configurable shortcut, F9 by default; changes visibility for this session |
+| Toggle zoom | Configurable shortcut, F10 by default; switches between full and zoomed views |
 | Enable troubleshooting shortcut | Off by default; enable when reporting a problem |
-| Troubleshooting shortcut | F8 by default; writes one short status line to the host log |
+| Troubleshooting shortcut | F8 by default; writes a short status report to the host log |
 
 ## Network and game content
 

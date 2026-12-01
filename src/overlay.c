@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: MIT
  * Minimap native engine. Only effective-alpha bytes in the captured minimap
  * layout, its renderer's request byte, and the validated root local translation
- * native XY scale, and native dirty flag may be written. Matched map queue
+ * native XY scale, and native dirty flag may be written. Validated caller-owned
+ * UV argument pairs select the player-centred crop. Matched map queue
  * records also receive bounded position/mask corrections before consumption. Canvas client masks
  * are read-only; native lifecycle functions manage the captured canvas.
  */
@@ -23,7 +24,9 @@ typedef struct Pane {
 typedef struct Request {
     uint64_t address, frame, first[2];
     uint8_t flags;
-    bool correct_scale, corrected;
+    bool correct_scale, corrected, zoom;
+    float player_offset[2], zoom_center[2], anchor[2], zoom_factor, icon_factor;
+    bool has_anchor;
     float center[2], factor[2], original_position[2];
     uint64_t owner_reference;
 } Request;
@@ -43,6 +46,9 @@ static struct {
     uint64_t base, widget, layout, texture, renderer, anim;
     uint64_t frame, last_refresh, failures;
     uint64_t composition_errors;
+    bool zoom_enabled, zoom_valid, zoom_key, zoom_center_valid;
+    float zoom_uv[4][2], zoom_offset[2], zoom_center[2], zoom_factor, icon_factor;
+    uint64_t zoom_writes, zoom_errors;
     DrawOrder draw_order[2];
     uint64_t order_errors;
     uint32_t widget_state;
@@ -532,6 +538,7 @@ static void attachment_position(void) {
 void overlay_init(const MtHost *host, MtMod *mod, uint64_t main_base) {
     memset(&state, 0, sizeof state);
     state.host = host; state.mod = mod; state.base = main_base;
+    state.zoom_enabled = true;
     atomic_store_explicit(&attachment_root, 0, memory_order_release);
 }
 
@@ -540,6 +547,7 @@ void overlay_bind(uint64_t widget, uint64_t layout, uint64_t texture, uint64_t r
     restore();
     state.valid = false; state.ready = false; state.count = 0; state.anim = 0;
     state.queue_owner = 0; state.queue_layout = 0; state.terrain_bound = false;
+    state.zoom_valid = false;
     atomic_store_explicit(&attachment_root, 0, memory_order_release);
     state.position_root = 0; state.position_owned = false; state.scale_owned = false;
     state.title_pane = 0; state.title_bound = false; state.title_last = 0;
@@ -631,6 +639,69 @@ static void startup_capture(void) {
     leave();
 }
 
+/* Observe the four native UV setter calls and change
+   only their caller-owned two-float argument buffer. The original setter
+   performs the material update; no host pointer is passed to guest code. */
+void overlay_zoom_uv(uint64_t subject, uint64_t pane, uint64_t vertex,
+                     uint64_t values, uint64_t caller, uint64_t stack) {
+    static const uint64_t returns[4] = {0xf63bd4,0xf63bf0,0xf63c0c,0xf63c28};
+    if (pane != 8 || vertex > 3 || caller != state.base + returns[vertex] ||
+        !stack || values < stack || values - stack > 0xf8 || (values & 7)) return;
+    while (!enter()) platform_yield();
+    uint32_t phase=0;
+    bool want = state.zoom_enabled && state.active && state.ready &&
+        subject == state.widget + 0x30 && context_ready() &&
+        rd(state.widget + 0xa4,&phase,4) && phase == 0;
+    if (!want) { leave(); return; }
+    if (vertex == 0) {
+        state.zoom_valid = false; state.zoom_center_valid = false;
+        uint64_t widget=state.widget, layout=state.layout;
+        uint64_t players=ptr(state.base+0x3561928), player=players?ptr(players+0x30):0;
+        uint64_t vt=player?ptr(player):0, getter=vt?ptr(vt+0x10):0;
+        const MtHost *host=state.host;
+        float origin[2],extent[2],texture[2];
+        bool valid = getter == state.base+0x2e4084 &&
+            rd(widget+0xa8,origin,8) && rd(widget+0xb8,extent,8) && rd(widget+0xb0,texture,8);
+        for (unsigned i=0;i<2 && valid;++i)
+            valid=isfinite(origin[i]) && isfinite(extent[i]) && extent[i]>1 && extent[i]<10000000 &&
+                isfinite(texture[i]) && texture[i]>1 && texture[i]<10000000;
+        leave();
+        if (!valid) return;
+        MtCall call={0};call.x[0]=player;
+        int result=host->call_guest(getter,&call);
+        float position[3];
+        valid=result==MT_OK && call.x[0] && rd(call.x[0],position,sizeof position);
+        for (unsigned i=0;i<3 && valid;++i) valid=isfinite(position[i]) && fabsf(position[i])<10000000;
+        while (!enter()) platform_yield();
+        if (!valid || state.widget!=widget || state.layout!=layout || !context_ready()) {
+            ++state.zoom_errors;leave();return;
+        }
+        /* Native centred-Y is inverted again by ab55a8 when requests
+           enter screen coordinates. Terrain UVs and request offsets use +Z. */
+        double configured=host->config_number(state.mod,"map_zoom");
+        float zoom=isfinite(configured)?(float)fmax(1.0,fmin(3.0,configured)):1.75f;
+        state.zoom_factor=zoom; state.icon_factor=1.0f+(zoom-1.0f)*0.5f;
+        float delta[2]={position[0]-origin[0],position[2]-origin[1]};
+        for (unsigned i=0;i<2;++i) {
+            float centre=0.5f+delta[i]/texture[i], half=extent[i]/texture[i]/(2.0f*zoom);
+            if (!isfinite(centre) || !isfinite(half) || half<=0 || centre-half<0 || centre+half>1) {
+                ++state.zoom_errors;leave();return;
+            }
+            state.zoom_offset[i]=delta[i]/extent[i]*512.0f;
+            for (unsigned v=0;v<4;++v) state.zoom_uv[v][i]=centre+(((v>>i)&1)?half:-half);
+        }
+        state.zoom_valid=true;
+    }
+    if (state.zoom_valid && state.zoom_enabled) {
+        float original[2];
+        if (rd(values,original,sizeof original) && isfinite(original[0]) && isfinite(original[1])) {
+            if (state.host->mem_write(values,state.zoom_uv[vertex],8)==MT_OK) ++state.zoom_writes;
+            else ++state.zoom_errors;
+        }
+    }
+    leave();
+}
+
 void overlay_frame(uint64_t frame) {
     /* Evaluate on FrameStart with a valid host game context; do not hold
        the overlay guard across guest dispatch. */
@@ -638,6 +709,10 @@ void overlay_frame(uint64_t frame) {
     if (!enter()) return;
     state.frame = frame;
     state.corner = configured_corner();
+    const char *zoom_key = state.host->config_string(state.mod,"zoom_key");
+    bool zoom_down = zoom_key && MT_HOST_HAS(state.host,key_down) && state.host->key_down && state.host->key_down(state.mod,zoom_key);
+    if (zoom_down && !state.zoom_key) { state.zoom_enabled=!state.zoom_enabled; state.zoom_valid=false; }
+    state.zoom_key=zoom_down;
     bool configured = state.host->config_bool(state.mod, "map_enabled") != 0;
     if (configured != state.configured) { state.hidden = false; state.configured = configured; }
     const char *key = state.host->config_string(state.mod, "toggle_key");
@@ -716,9 +791,15 @@ static void request_scale_metadata(Request *request, uint64_t description, uint6
     request->center[0] = center_world[0] * (1920.0f / width) + 960.0f;
     request->center[1] = 540.0f - center_world[1] * (1080.0f / height);
     request->correct_scale = true;
+    request->zoom=state.zoom_enabled && state.zoom_valid && state.zoom_center_valid;
+    if (request->zoom) {
+        request->zoom_factor=state.zoom_factor; request->icon_factor=state.icon_factor;
+        memcpy(request->player_offset,state.zoom_offset,sizeof request->player_offset);
+        memcpy(request->zoom_center,state.zoom_center,sizeof request->zoom_center);
+    }
 }
 
-void overlay_enqueue(uint64_t owner, uint64_t description, uint64_t destination, uint64_t caller) {
+void overlay_enqueue(uint64_t owner, uint64_t description, uint64_t destination, uint64_t caller, const float *anchor) {
     if (!enter()) return;
     /* Any new accepted enqueue into the same slot invalidates its old origin. */
     Request *previous = &state.requests[(destination >> 4) & 1023];
@@ -733,6 +814,20 @@ void overlay_enqueue(uint64_t owner, uint64_t description, uint64_t destination,
             uint64_t object = plc ? ptr(plc + 0x28) : 0;
             state.queue_layout = object ? ptr(object + 0x10) : 0;
             request_scale_metadata(&request, description, owner);
+            if (request.zoom && (caller==state.base+0xf6455c || caller==state.base+0xf663e8)) {
+                request.has_anchor=anchor && isfinite(anchor[0]) && isfinite(anchor[1]) &&
+                    fabsf(anchor[0])<10000000 && fabsf(anchor[1])<10000000;
+                if (request.has_anchor) memcpy(request.anchor,anchor,sizeof request.anchor);
+                else request.icon_factor=request.zoom_factor; /* Keep native attachment if unavailable. */
+            }
+            if (caller == state.base+0xf63f20) {
+                request.zoom=false;
+                int32_t size[2]; float center[2];
+                state.zoom_center_valid = state.zoom_valid && rd(description+0x18,size,8) &&
+                    size[0]==486 && size[1]==486 && rd(description+0x48,center,8) &&
+                    isfinite(center[0]) && isfinite(center[1]);
+                if (state.zoom_center_valid) memcpy(state.zoom_center,center,sizeof center);
+            }
             state.requests[(destination >> 4) & 1023] = request;
 
         }
@@ -761,13 +856,21 @@ void overlay_consume(uint64_t owner, uint64_t address) {
                     /* A record is processed once. Mark before writes so a failed
                        or duplicate observation cannot compound the correction. */
                     request->corrected = true;
-                    for (unsigned i = 0; i < 2; ++i)
-                        position[i] = request->center[i] + (position[i] - request->center[i]) * request->factor[i];
+                    for (unsigned i = 0; i < 2; ++i) {
+                        float mapped=position[i];
+                        if (request->zoom) {
+                            float anchor=request->has_anchor?request->anchor[i]:mapped;
+                            mapped=request->zoom_center[i]+
+                                (anchor-request->zoom_center[i]-request->player_offset[i])*request->zoom_factor+
+                                (mapped-anchor)*request->icon_factor;
+                        }
+                        position[i]=request->center[i]+(mapped-request->center[i])*request->factor[i];
+                    }
                     if (state.host->mem_write(address + 0x48, position, sizeof position) != MT_OK) ++state.marker_errors;
                     /* Dimensions are still reference-space integers here. Scale
                        icons, cone and mask once, preserving UVs and rotation. */
                     for (unsigned i = 0; i < 2; ++i) {
-                        int32_t scaled = (int32_t)lroundf(size[i] * request->factor[i]);
+                        int32_t scaled = (int32_t)lroundf(size[i] * request->factor[i] * (request->zoom ? request->icon_factor : 1.0f));
                         size[i] = scaled > 0 ? scaled : 1;
                     }
                     if (state.host->mem_write(address + 0x18, size, sizeof size) != MT_OK) ++state.marker_errors;
@@ -842,7 +945,7 @@ void overlay_render(uint64_t object) {
 /* On-demand support status only: no sampling, tracing or private file output. */
 void overlay_status(void) {
     if (!enter()) return;
-    char message[384];
+    char message[384], zoom_message[256];
     snprintf(message,sizeof message,
         "Minimap status: active=%d captured=%d ready=%d corner=%s title_id=%u title_applies=%llu title_writes=%llu errors(write/title/terrain/canvas/position/scale/markers/availability/composition/order)=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu",
         state.active,state.valid,state.ready,corners[state.corner],state.title_id,
@@ -852,6 +955,37 @@ void overlay_status(void) {
         (unsigned long long)state.position_errors,(unsigned long long)state.scale_errors,
         (unsigned long long)state.marker_errors,(unsigned long long)state.availability_errors,
         (unsigned long long)state.composition_errors,(unsigned long long)state.order_errors);
+    snprintf(zoom_message,sizeof zoom_message,"Minimap zoom: enabled=%d valid=%d offset=(%.3f,%.3f) uv_writes=%llu errors=%llu",state.zoom_enabled,state.zoom_valid,state.zoom_offset[0],state.zoom_offset[1],(unsigned long long)state.zoom_writes,(unsigned long long)state.zoom_errors);
     leave();
     state.host->log(state.mod,MT_LOG_INFO,message);
+    state.host->log(state.mod,MT_LOG_INFO,zoom_message);
+}
+
+/* This hook is reached only after the native actor eligibility gates. Change
+   the map-local acceptance bit; leave live position, icon lookup and spatial
+   checks to the original code. No quest, discovery or save flags are written. */
+void overlay_pokemon_expand(MtHookCtx *ctx) {
+    if (!enter()) return;
+    if (!state.active || !state.valid || !state.ready ||
+        !state.host->config_bool(state.mod,"pokemon_markers")) { leave(); return; }
+    const MtHost *host=state.host;
+    uint64_t stack=host->reg_get(ctx,MT_REG_SP), widget=0;
+    uint64_t manager=host->reg_get(ctx,23), index=host->reg_get(ctx,25);
+    uint64_t species=host->reg_get(ctx,19), flags=host->reg_get(ctx,28);
+    uint32_t phase=UINT32_MAX;int32_t count=0,capacity=0;
+    uint16_t handle=0,live_handle=0;
+    if (stack && stack<=UINT64_MAX-0x20 &&
+        rd(stack+0x18,&widget,8) && widget==state.widget && context_ready() &&
+        rd(widget+0xa4,&phase,4) && phase==0 &&
+        manager && manager==ptr(state.base+0x3561928) &&
+        rd(manager+0x2c4,&count,4) && rd(manager+0x2c0,&capacity,4) &&
+        count>0 && capacity>=count && capacity<=4096 && index<(uint64_t)count &&
+        species>0 && species<=1023 && rd(stack+0xc,&handle,2)) {
+        uint64_t vector=ptr(manager+0x2b8);
+        if (vector && vector<=UINT64_MAX-index*2 &&
+            rd(vector+index*2,&live_handle,2) && handle==live_handle && !(flags&1)) {
+            if (host->reg_set(ctx,28,(uint32_t)flags|1u)!=MT_OK) ++state.marker_errors;
+        }
+    }
+    leave();
 }

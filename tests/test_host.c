@@ -31,7 +31,9 @@ static const char *module_error(void) { return dlerror(); }
 #endif
 
 struct MtMod { int unused; };
-struct MtHookCtx { uint64_t regs[34]; };
+struct MtHookCtx { uint64_t regs[34]; float vectors[32][4]; };
+static double map_zoom=1.75;
+static const char *zoom_shortcut="F10";
 typedef struct Hook { char name[64]; MtHookFn fn; void *user; } Hook;
 static Hook hooks[32];
 static unsigned nhooks, writes, guest_calls, register_writes, canvas_opens, canvas_closes, terrain_binds, terrain_restores;
@@ -41,7 +43,8 @@ static struct MtMod mod;
 static char directory[2048];
 static bool key_down_now, collect = true, show_map, toggle_now;
 static unsigned position_writes, status_messages;
-static bool support_status, fail_order;
+static bool support_status, fail_order, zoom_key, zoom_scenario;
+static bool pokemon_markers, allow_register_override, fail_register_override;
 static unsigned order_calls;
 static bool transform_scenario;
 static double map_scale_percent = 60;
@@ -76,6 +79,7 @@ static int mem_read(uint64_t a, void *out, size_t n) { void *p = mapped(a, n); i
 static int mem_write(uint64_t a, const void *v, size_t n) {
     ++writes;
     if (!allow_writes) return MT_ERR;
+    if (zoom_scenario && a == HEAP+0x1c0028 && n == 8) { memcpy(mapped(a,n),v,n); return MT_OK; }
     if (title_scenario && ((a == HEAP + 0x1a3000 && n == 16) ||
         (a == HEAP + 0x1a3018 && n == 8) || (a == HEAP + 0x1a3028 && n == 0x88))) {
         memcpy(mapped(a,n),v,n); return MT_OK;
@@ -91,10 +95,19 @@ static int mem_write(uint64_t a, const void *v, size_t n) {
     void *p = mapped(a, n); assert(p);
     memcpy(p, v, n); return MT_OK;
 }
-static int reg_write(MtHookCtx *ctx, int reg, uint64_t v) { (void)ctx; (void)reg; (void)v; ++register_writes; return MT_ERR; }
+static int reg_write(MtHookCtx *ctx, int reg, uint64_t v) {
+    assert(allow_register_override && reg==28);++register_writes;
+    if (fail_register_override) return MT_ERR_STATE;
+    ctx->regs[reg]=v;return MT_OK;
+}
+static int vreg_read(MtHookCtx *ctx, int reg, void *out) { assert(reg>=0 && reg<32); memcpy(out,ctx->vectors[reg],16); return MT_OK; }
 static int vreg_write(MtHookCtx *ctx, int reg, const void *v) { (void)ctx; (void)reg; (void)v; ++register_writes; return MT_ERR; }
 static int call_guest(uint64_t a, MtCall *regs) {
     assert(a != MAIN + 0x1f72540); /* Position must use native propagation, not guest repairs. */
+    if (a == MAIN + 0x2e4084) {
+        assert(zoom_scenario && regs->x[0] == HEAP+0x190000);
+        regs->x[0]=HEAP+0x1c1000; return MT_OK;
+    }
     if (a == MAIN + 0xeaf4e0) {
         assert(allow_writes && (regs->x[0] == HEAP + 0x110000 || regs->x[0] == HEAP + 0x160000));
         ++order_calls;
@@ -171,6 +184,7 @@ static int subscribe(MtMod *m, const char *event, int priority, MtEventFn fn, vo
 }
 static int config_bool(MtMod *m, const char *key) {
     (void)m;
+    if (!strcmp(key, "pokemon_markers")) return pokemon_markers;
     if (!strcmp(key, "support_status")) return support_status;
     if (!strcmp(key, "manual_offset")) return manual_offset;
     if (!strcmp(key, "enabled")) return collect;
@@ -182,6 +196,7 @@ static int config_bool(MtMod *m, const char *key) {
 }
 static double config_number(MtMod *m, const char *key) {
     (void)m;
+    if (!strcmp(key, "map_zoom")) return map_zoom;
     if (!strcmp(key, "map_scale")) return map_scale_percent;
     if (!strcmp(key, "position_x")) return manual_x;
     if (!strcmp(key, "position_y")) return manual_y;
@@ -194,6 +209,7 @@ static const char *config_string(MtMod *m, const char *key) {
     if (!strcmp(key, "status_key")) return "F8";
     if (!strcmp(key, "snapshot_key")) return "F8";
     if (!strcmp(key, "toggle_key")) return "F9";
+    if (!strcmp(key, "zoom_key")) return zoom_shortcut;
     if (!strcmp(key, "map_corner")) return corner;
     assert(!"Unknown key setting"); return "";
 }
@@ -201,6 +217,7 @@ static int key_down(MtMod *m, const char *key) {
     (void)m;
     if (!strcmp(key, "F8")) return key_down_now;
     if (!strcmp(key, "F9")) return toggle_now;
+    if (!strcmp(key, "F10") || !strcmp(key, "F6")) return zoom_key;
     assert(!"Unknown keyboard key"); return false;
 }
 static const char *data_dir(MtMod *m) { (void)m; return directory; }
@@ -214,7 +231,10 @@ static void step(uint64_t number, bool key) {
 static void invoke_ctx(const char *name, MtHookCtx *ctx) {
     for (unsigned i = 0; i < nhooks; ++i) if (!strcmp(hooks[i].name, name)) {
         MtHookCtx original = *ctx;
+        allow_register_override=!strcmp(name,"pokemon_expand");
         assert(hooks[i].fn(ctx, hooks[i].user) == MT_CONTINUE);
+        if (allow_register_override) original.regs[28]=ctx->regs[28];
+        allow_register_override=false;
         assert(!memcmp(ctx, &original, sizeof original)); return;
     }
     assert(!"Missing hook");
@@ -624,6 +644,104 @@ static void overlay_scenario(void) {
     invoke_ctx("map_enqueue", &queued);
     show_map = true; step(1180,false);
     assert(*(uint32_t *)mapped(widget + 0x98,4) == 9 && *(uint32_t *)mapped(queue + 0x98,4) == 10);
+    zoom_scenario=true; map_zoom=2;
+    float origin_zoom[2]={0,0}, extent_zoom[2]={1000,1000}, texture_zoom[2]={2000,2000};
+    float player_zoom[3]={100,0,200};
+    put(widget+0xa8,origin_zoom,8);put(widget+0xb8,extent_zoom,8);put(widget+0xb0,texture_zoom,8);
+    put(HEAP+0x1c1000,player_zoom,12);u64(HEAP+0x191010,MAIN+0x2e4084);
+    MtHookCtx uv={0};uv.regs[0]=widget+0x30;uv.regs[1]=8;uv.regs[3]=HEAP+0x1c0028;uv.regs[MT_REG_SP]=HEAP+0x1c0000;
+    const uint64_t uv_returns[4]={0xf63bd4,0xf63bf0,0xf63c0c,0xf63c28};
+    for (unsigned vertex=0;vertex<4;++vertex) {
+        float native_uv[2]={vertex&1?0.75f:0.25f,vertex&2?0.75f:0.25f};
+        put(uv.regs[3],native_uv,8);uv.regs[2]=vertex;uv.regs[30]=MAIN+uv_returns[vertex];
+        invoke_ctx("map_zoom_uv",&uv);
+        float *result=mapped(uv.regs[3],8);
+        assert(fabsf(result[0]-(vertex&1?0.675f:0.425f))<0.00001f);
+        assert(fabsf(result[1]-(vertex&2?0.725f:0.475f))<0.00001f);
+    }
+    /* Zoom glyph sizes with their offsets, centre the player, and leave the mask fixed. */
+    map_scale_percent=100;
+    MtHookCtx zoom_attachment={0};zoom_attachment.regs[0]=HEAP+0x118000;zoom_attachment.regs[30]=MAIN+0xa71370;
+    invoke_ctx("map_native_update",&zoom_attachment);
+    float zero_world[3]={0,0,0};put(HEAP+0x121030,zero_world,12);
+    u32(HEAP+0x198048,1920);u32(HEAP+0x19804c,1080);
+    unsigned char saved_description[0x70];memcpy(saved_description,mapped(desc,0x70),0x70);
+    /* Pane8's native mask centre differs from the overall widget centre. */
+    float native_map_center[2]={960,500};
+    put(desc+0x48,native_map_center,8);u32(desc+0x18,486);u32(desc+0x1c,486);u8(desc+0x6c,5);
+    queued.regs[30]=MAIN+0xf63f20;invoke_ctx("map_enqueue",&queued);
+    float zoom_player_marker[2]={960.0f+51.2f,500.0f+102.4f};
+    put(desc+0x48,zoom_player_marker,8);u32(desc+0x18,32);u32(desc+0x1c,40);u8(desc+0x6c,8);
+    queued.regs[30]=MAIN+0xf66540;invoke_ctx("map_enqueue",&queued);
+    put(destination,mapped(desc,0x70),0x70);invoke_ctx("map_consume",&consume);
+    float *marker_result=mapped(destination+0x48,8);
+    assert(fabsf(marker_result[0]-960)<0.001f && fabsf(marker_result[1]-500)<0.001f);
+    assert(*(int32_t *)mapped(destination+0x18,4)==48 && *(int32_t *)mapped(destination+0x1c,4)==60);
+    zoom_player_marker[0]+=10;zoom_player_marker[1]+=20;put(desc+0x48,zoom_player_marker,8);
+    invoke_ctx("map_enqueue",&queued);put(destination,mapped(desc,0x70),0x70);invoke_ctx("map_consume",&consume);
+    assert(fabsf(marker_result[0]-980)<0.001f && fabsf(marker_result[1]-540)<0.001f);
+    /* A 1.5x cone has a 1.5x forward offset, keeping its tip at the player. */
+    float local_anchor[2]={960+51.2f,500+102.4f};
+    float cone_position[2]={local_anchor[0],local_anchor[1]+64};put(desc+0x48,cone_position,8);
+    queued.vectors[10][0]=local_anchor[0];queued.vectors[9][0]=local_anchor[1];
+    queued.regs[30]=MAIN+0xf6455c;invoke_ctx("map_enqueue",&queued);put(destination,mapped(desc,0x70),0x70);invoke_ctx("map_consume",&consume);
+    assert(fabsf(marker_result[0]-960)<0.001f && fabsf(marker_result[1]-596)<0.001f);
+    /* A remote arrow scales size/26-pixel offset by 1.5, world separation by 2. */
+    float remote_anchor[2]={local_anchor[0]+10,local_anchor[1]+20};
+    float arrow_position[2]={remote_anchor[0]+26,remote_anchor[1]};put(desc+0x48,arrow_position,8);
+    queued.vectors[9][0]=remote_anchor[0];queued.vectors[10][0]=remote_anchor[1];
+    queued.regs[30]=MAIN+0xf663e8;invoke_ctx("map_enqueue",&queued);put(destination,mapped(desc,0x70),0x70);invoke_ctx("map_consume",&consume);
+    assert(fabsf(marker_result[0]-1019)<0.001f && fabsf(marker_result[1]-540)<0.001f);
+    puts("Native Y inversion, distinct mask/widget centres, proportional cone/arrow offsets and remote-player separation: PASS");
+    float zoom_mask[2]={960,500};put(desc+0x48,zoom_mask,8);u32(desc+0x18,486);u32(desc+0x1c,486);u8(desc+0x6c,5);
+    queued.regs[30]=MAIN+0xf63f20;invoke_ctx("map_enqueue",&queued);put(destination,mapped(desc,0x70),0x70);invoke_ctx("map_consume",&consume);
+    assert(marker_result[0]==960 && marker_result[1]==500 && *(int32_t *)mapped(destination+0x18,4)==486);
+    /* Live slider values, clamping, nonfinite fallback and per-request snapshots. */
+    const double zoom_inputs[]={1,1.5,1.75,2.25,3,0,9,NAN};
+    const float zoom_expected[]={1,1.5,1.75,2.25,3,1,3,1.75};
+    uv.regs[2]=0;uv.regs[30]=MAIN+uv_returns[0];
+    for (unsigned zi=0;zi<sizeof zoom_expected/sizeof *zoom_expected;++zi) {
+        map_zoom=zoom_inputs[zi];float z=zoom_expected[zi],g=1+(z-1)*0.5f;
+        invoke_ctx("map_zoom_uv",&uv);
+        assert(fabsf(*(float *)mapped(uv.regs[3],4)-(0.55f-0.25f/z))<0.00001f);
+        put(desc+0x48,zoom_mask,8);u32(desc+0x18,486);u32(desc+0x1c,486);
+        queued.regs[30]=MAIN+0xf63f20;invoke_ctx("map_enqueue",&queued);
+        put(desc+0x48,arrow_position,8);u32(desc+0x18,24);u32(desc+0x1c,24);
+        queued.regs[30]=MAIN+0xf663e8;invoke_ctx("map_enqueue",&queued);
+        map_zoom=3.0; /* Queued work uses its captured factors. */
+        put(destination,mapped(desc,0x70),0x70);invoke_ctx("map_consume",&consume);
+        assert(fabsf(marker_result[0]-(960+10*z+26*g))<0.001f);
+        assert(fabsf(marker_result[1]-(500+20*z))<0.001f);
+        assert(*(int32_t *)mapped(destination+0x18,4)==(int32_t)lroundf(24*g));
+    }
+    map_zoom=2;
+    puts("Live zoom slider 1x-3x, fractional values, clamping, reduced glyphs and captured request factors: PASS");
+    put(desc,saved_description,sizeof saved_description);
+    puts("Zoomed player/other markers, 1.5x icon dimensions and stationary native mask: PASS");
+    unsigned uv_writes=writes;
+    uv.regs[30]=MAIN+0x1234;invoke_ctx("map_zoom_uv",&uv);assert(writes==uv_writes);
+    uv.regs[30]=MAIN+uv_returns[0];uv.regs[2]=0;uv.regs[3]=HEAP+0x1c0200;
+    invoke_ctx("map_zoom_uv",&uv);assert(writes==uv_writes);
+    uv.regs[3]=HEAP+0x1c0028;u32(widget+0xa4,3);invoke_ctx("map_zoom_uv",&uv);assert(writes==uv_writes);
+    u32(widget+0xa4,0);
+    /* Moving the player moves the crop smoothly without integer rounding. */
+    player_zoom[0]=110.25f;put(HEAP+0x1c1000,player_zoom,12);
+    invoke_ctx("map_zoom_uv",&uv);
+    assert(fabsf(*(float *)mapped(uv.regs[3],4)-0.430125f)<0.00001f);
+    zoom_key=true;step(1180,false);zoom_key=false;step(1180,false);
+    uv_writes=writes;invoke_ctx("map_zoom_uv",&uv);assert(writes==uv_writes);
+    /* Remapping the independent zoom key works and a held key toggles once. */
+    zoom_shortcut="F6";zoom_key=true;step(1180,false);step(1180,false);
+    uv_writes=writes;invoke_ctx("map_zoom_uv",&uv);assert(writes==uv_writes+1);
+    zoom_key=false;toggle_now=false;step(1180,false);
+    toggle_now=true;step(1180,false);
+    uv_writes=writes;invoke_ctx("map_zoom_uv",&uv);assert(writes==uv_writes);
+    toggle_now=false;step(1180,false);toggle_now=true;step(1180,false);
+    invoke_ctx("map_zoom_uv",&uv);assert(writes==uv_writes+1);
+    toggle_now=false;zoom_shortcut="F10";step(1180,false);
+    puts("Player-centred native UV crop, subpixel following, menu exclusion, caller/stack guards: PASS");
+    puts("Separate visibility/zoom shortcuts, custom zoom key, held-key debounce and preserved zoom selection: PASS");
+    zoom_scenario=false;
     unsigned order_before = order_calls; step(1181,false); assert(order_calls == order_before);
     u32(widget + 0xa4,1); step(1182,false);
     assert(*(uint32_t *)mapped(widget + 0x98,4) == 11 && *(uint32_t *)mapped(queue + 0x98,4) == 32);
@@ -663,12 +781,50 @@ static void overlay_scenario(void) {
     u64(widget + 0x38,HEAP + 0x111000); u64(queue + 0x38,HEAP + 0x16b000);
     assert(*(uint32_t *)mapped(widget + 0x9c,4) == 7 && *(uint32_t *)mapped(queue + 0x9c,4) == 13);
     puts("HUD layering: both layers, menu restore, native clients, no repeated calls, foreign changes, faults and retired references: PASS");
-    puts("Support hotkey default-off, opt-in, debounce and disable: PASS");
+    puts("Optional F8 status logging and debounce: PASS");
     puts("Native title header padding preservation and reuse: PASS");
     puts("Title native creation/reuse, localized ID input, menu exclusion, disabled-minimap suppression and fault recovery: PASS");
     puts("Corner presets, 6-unit padding, default scale, manual offsets and menu restore: PASS");
     assert(register_writes == 0);
     puts("Opacity propagation, queue attribution/consumption, canvas nonmutation, composition and context tests: PASS");
+}
+
+static void pokemon_scenario(void) {
+    prepare_memory();show_map=true;allow_writes=true;
+    const uint64_t widget=HEAP+0x110000,sp=HEAP+0x1d0000,manager=HEAP+0x18f000,vector=HEAP+0x1d1000;
+    const char anim[]="Null_ani_all",name[]="Win_0200_base_minimap";
+    put(HEAP+0x120000,anim,sizeof anim);u16(HEAP+0x118110,sizeof anim-1);
+    put(HEAP+0x120100,name,sizeof name);u64(HEAP+0x1190b0,HEAP+0x120100);u16(HEAP+0x119110,sizeof name-1);
+    step(1,false);invoke("minimap_texture_request",0,widget);u32(widget+0xa4,0);step(2,false);
+    u32(manager+0x2c4,1);u32(manager+0x2c0,64);u64(manager+0x2b8,vector);u16(vector,0x1010);
+    u16(sp+0xc,0x1010);u64(sp+0x18,widget);
+    MtHookCtx c={0};c.regs[MT_REG_SP]=sp;c.regs[23]=manager;c.regs[19]=4;
+    unsigned before_writes=writes,before_calls=guest_calls;
+    invoke_ctx("pokemon_expand",&c);assert(register_writes==0 && c.regs[28]==0); /* Off by default. */
+    pokemon_markers=true;invoke_ctx("pokemon_expand",&c);assert(register_writes==1 && c.regs[28]==1);
+    invoke_ctx("pokemon_expand",&c);assert(register_writes==1); /* Already accepted. */
+    assert(writes==before_writes && guest_calls==before_calls);
+    c.regs[28]=0;pokemon_markers=false;invoke_ctx("pokemon_expand",&c);assert(register_writes==1);
+    pokemon_markers=true;u32(widget+0xa4,3);invoke_ctx("pokemon_expand",&c);assert(register_writes==1);
+    u32(widget+0xa4,1);invoke_ctx("pokemon_expand",&c);assert(register_writes==1);
+    u32(widget+0xa4,0);u64(sp+0x18,widget+0x100);invoke_ctx("pokemon_expand",&c);assert(register_writes==1);
+    u64(sp+0x18,widget);u16(sp+0xc,0x1011);invoke_ctx("pokemon_expand",&c);assert(register_writes==1);
+    u16(sp+0xc,0x1010);c.regs[25]=1;invoke_ctx("pokemon_expand",&c);assert(register_writes==1);
+    c.regs[25]=0;c.regs[23]=manager+8;invoke_ctx("pokemon_expand",&c);assert(register_writes==1);
+    c.regs[23]=manager;u32(manager+0x2c4,65);invoke_ctx("pokemon_expand",&c);assert(register_writes==1);
+    u32(manager+0x2c4,1);u64(manager+0x2b8,0);invoke_ctx("pokemon_expand",&c);assert(register_writes==1);
+    u64(manager+0x2b8,vector);c.regs[19]=0;invoke_ctx("pokemon_expand",&c);assert(register_writes==1);
+    c.regs[19]=1024;invoke_ctx("pokemon_expand",&c);assert(register_writes==1);
+    c.regs[19]=4;c.regs[MT_REG_SP]=0;invoke_ctx("pokemon_expand",&c);assert(register_writes==1);
+    c.regs[MT_REG_SP]=sp;fail_register_override=true;invoke_ctx("pokemon_expand",&c);assert(register_writes==2 && c.regs[28]==0);
+    fail_register_override=false;
+    toggle_now=true;step(3,false);invoke_ctx("pokemon_expand",&c);assert(register_writes==2);
+    toggle_now=false;step(4,false);toggle_now=true;step(5,false);
+    invoke_ctx("pokemon_expand",&c);assert(register_writes==3 && c.regs[28]==1);
+    c.regs[28]=0;show_map=false;step(6,false);invoke_ctx("pokemon_expand",&c);assert(register_writes==3);
+    show_map=true;toggle_now=false;native_blocked=true;step(7,false);invoke_ctx("pokemon_expand",&c);assert(register_writes==3);
+    native_blocked=false;step(8,false);invoke_ctx("pokemon_expand",&c);assert(register_writes==4 && c.regs[28]==1);
+    puts("Pokemon markers: optional map-local bit, menu/transition/indoors exclusion, live toggles, actor/manager/index/capacity/stack checks and host failure handling: PASS");
 }
 
 int main(int argc, char **argv) {
@@ -682,15 +838,18 @@ int main(int argc, char **argv) {
                 .host_name = "Synthetic Modtopia host", .game_version = "2.0.1",
                 .game_build_id = "76a489f3bd3642fa5e18bd83d32c98bacc5f7d0e", .platform = "windows-x64",
                 .log = log_line, .hook = hook, .reg_get = reg_get, .reg_set = reg_write,
-                .vreg_set = vreg_write, .mem_read = mem_read, .mem_write = mem_write,
+                .vreg_get = vreg_read, .vreg_set = vreg_write, .mem_read = mem_read, .mem_write = mem_write,
                 .module_base = module_base, .call_guest = call_guest, .subscribe = subscribe,
                 .config_bool = config_bool, .config_number = config_number, .config_string = config_string,
                 .frame = frame, .data_dir = data_dir, .key_down = key_down};
+    if (argc > 3 && !strcmp(argv[3],"pokemon-test")) {
+        assert(init(&h,&mod)==MT_OK && nhooks==26);pokemon_scenario();unload_module(library);return 0;
+    }
     if (argc > 3 && !strcmp(argv[3],"newer-host")) {
         /* API 0.7 appends save_identity; API 0.6 mods must use only the prefix. */
         struct { MtHost host; void *save_identity; } newer = {h, NULL};
         newer.host.size = sizeof newer; newer.host.api_version = 7;
-        assert(init(&newer.host,&mod) == MT_OK && nhooks == 24);
+        assert(init(&newer.host,&mod) == MT_OK && nhooks == 26);
         overlay_scenario(); unload_module(library);
         puts("API 0.6 plugin on API 0.7 extended host: PASS"); return 0;
     }
@@ -701,6 +860,6 @@ int main(int argc, char **argv) {
         assert(init(&h,&mod) == MT_ERR_VERSION && !nhooks && !frame_handler);
         puts("Unsupported build/API rejected: PASS"); return 0;
     }
-    assert(init(&h,&mod) == MT_OK && nhooks == 24);
+    assert(init(&h,&mod) == MT_OK && nhooks == 26);
     overlay_scenario(); unload_module(library); return 0;
 }

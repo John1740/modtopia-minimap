@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0
+
+- Add an optional Show all Pokemon setting for the gameplay minimap, off by default.
+
+- Add a smooth zoomed view centred on the player, with a 1-3x zoom setting (default 1.75x).
+- Keep the frame and region name fixed while the map follows the player.
+- Scale icons more gently than the terrain, keeping the player cone and direction arrows attached.
+- Add a configurable zoom shortcut (F10 by default); F9 continues to show or hide the minimap.
+
 ## 0.1.1
 
 - Remove the macOS build; the combined package now supports Windows x64 and Linux x64.
@@ -9,21 +18,8 @@
 
 ## 0.1.0
 
-First public tester package, named **Minimap** and credited to **John**.
-
-- Keep the native minimap visible outdoors and initialize it automatically.
-- Show the localized region name without opening the menu first.
+- Keep the native minimap visible outdoors.
 - Configure size, top-right/bottom-left corner and optional manual adjustment.
 - Scale map geometry, marker positions, icons and player cone together.
 - Place both minimap drawing layers behind ordinary game hints.
-- Restore native menu transforms and drawing priorities.
-- Offer an optional troubleshooting shortcut, off by default.
 - Support Modtopia API 0.6, including the 0.6.2 loader and newer 0.x hosts.
-- Provide one package for Windows x64, Linux x64 and macOS Apple Silicon.
-
-Windows feature behavior was confirmed on Recompia 0.18.0 and Pokopia Native
-1.6.7 with the preceding development candidate. Linux/macOS gameplay validation
-and a smoke test of the renamed package are requested from testers.
-
-The public package ID is now `minimap`. Remove the development package with ID
-`minimap_diagnostics` before enabling it.

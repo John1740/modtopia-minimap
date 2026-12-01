@@ -25,7 +25,7 @@ and binary hashes, requires matching versions/toolchains and passing native
 tests, and combines them into one package. Omit `--require-native-tests` for a
 local cross-build whose other OS tests have not run yet.
 
-The synthetic harness covers transforms, markers, HUD order,
+The synthetic harness covers transforms, player-follow zoom, UV guards, marker sizes and offsets, HUD order,
 menu restoration, indoor/outdoor state, titles, ownership/failure guards, optional
 status output and API 0.6/0.7 table compatibility. Gameplay testing is separate.
 
