@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2
+
+- Add limited protection that skips certain invalid gameplay minimap draws and displays a notification asking for the current game log.
+- Improve opt-in diagnostics with texture-reference history, command-copy tracking and cache-reset information.
+- Known issue: the cause of the reported Show all Pokemon crashes is still under investigation. This is not a confirmed fix for those crashes.
+
 ## 0.2.1
 
 - Keep player-follow zoom active at texture edges instead of reverting to the full map. The outermost terrain pixels stretch beyond the boundary.

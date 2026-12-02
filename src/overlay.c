@@ -1002,3 +1002,11 @@ void overlay_pokemon_expand(MtHookCtx *ctx) {
     }
     leave();
 }
+
+bool overlay_guard_allowed(uint64_t owner) {
+    if(!enter())return false;
+    uint32_t phase=UINT32_MAX;
+    bool allowed=state.active&&state.valid&&state.ready&&state.queue_owner==owner&&
+        rd(state.widget+0xa4,&phase,4)&&phase==0;
+    leave();return allowed;
+}

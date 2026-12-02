@@ -5,6 +5,8 @@
 #include <string.h>
 #include "overlay.h"
 #include "triage.h"
+#include "trace.h"
+#include "lifetime.h"
 
 MT_DECLARE_MOD()
 static const MtHost *host;
@@ -39,6 +41,7 @@ static int map_hook(MtHookCtx *ctx, void *user) {
             uint64_t owner = host->reg_get(ctx,8), count = host->reg_get(ctx,9);
             uint64_t data = owner ? ptr(owner+0xd0) : 0;
             uint64_t caller=host->reg_get(ctx,30);
+            trace_queue(owner,host->reg_get(ctx,1),data, count,caller);
             float anchor[2], v9[4], v10[4]; const float *point=NULL;
             /* These two native callers retain their world anchors in v9/v10.
                Read only; the heading offset is already in the request centre. */
@@ -53,7 +56,7 @@ static int map_hook(MtHookCtx *ctx, void *user) {
             break;
         }
         case 10: overlay_pokemon_expand(ctx); break;
-        case 7: overlay_consume(x0,host->reg_get(ctx,1)); break;
+        case 7: lifetime_consume(ctx); overlay_consume(x0,host->reg_get(ctx,1)); break;
         case 8: overlay_attachment(x0,host->reg_get(ctx,30)); break;
         case 9: overlay_zoom_uv(x0,host->reg_get(ctx,1),host->reg_get(ctx,2),host->reg_get(ctx,3),host->reg_get(ctx,30),host->reg_get(ctx,MT_REG_SP)); break;
     }
@@ -64,6 +67,8 @@ static int pane_hook(MtHookCtx *ctx, void *user) {
 }
 static int frame(MtMod *mod, const MtEvent *event, void *user) {
     (void)mod; (void)user;
+    lifetime_frame(event->frame);
+    trace_frame(event->frame);
     triage_frame(event->frame,false);
     overlay_frame(event->frame);
     if (!host->config_bool(self,"support_status")) {
@@ -74,7 +79,8 @@ static int frame(MtMod *mod, const MtEvent *event, void *user) {
     bool down = key && MT_HOST_HAS(host,key_down) && host->key_down && host->key_down(self,key);
     if (down && !status_down) {
         overlay_status();
-        if (triage_enabled()) triage_frame(event->frame,true);
+        if (triage_enabled()) {trace_dump("manual");triage_frame(event->frame,true);}
+        else lifetime_dump("status");
     }
     status_down = down;
     return MT_EVENT_CONTINUE;
@@ -91,6 +97,8 @@ MT_EXPORT int mod_init(const MtHost *h, MtMod *mod) {
     main_base=base;
     overlay_init(host,mod,base);
     triage_init(host,mod);
+    trace_init(host,mod,base);
+    lifetime_init(host,mod,base);
     static const struct { const char *name; unsigned kind; } hooks[] = {
         {"minimap_widget",0},{"minimap_texture_request",1},{"minimap_render_entry",2},
         {"minimap_update",3},{"minimap_compose",4},
@@ -105,6 +113,11 @@ MT_EXPORT int mod_init(const MtHost *h, MtMod *mod) {
     }
     if (host->hook(mod,"diag_icon_resource",triage_hook,(void *)0)!=MT_OK ||
         host->hook(mod,"diag_ui_texture",triage_hook,(void *)1)!=MT_OK) return MT_ERR;
+    if (host->hook(mod,"diag_marker_entry",trace_hook,(void *)2)!=MT_OK ||
+        host->hook(mod,"diag_texture_lookup",trace_hook,(void *)3)!=MT_OK) return MT_ERR;
+    static const struct {const char *name;unsigned kind;} lifetime_hooks[] = {{"diag_cache_bind",4},{"diag_cache_reset",5},{"diag_cache_reset_direct",6},{"diag_binding_emit",7},{"diag_binding_read",8},{"diag_command_copy_virtual",9},{"diag_command_copy_raw",10},{"diag_geometry_emit",11},{"guard_draw",12}};
+    for(unsigned i=0;i<sizeof lifetime_hooks/sizeof *lifetime_hooks;++i)
+        if(host->hook(mod,lifetime_hooks[i].name,lifetime_hook,(void *)(uintptr_t)lifetime_hooks[i].kind)!=MT_OK)return MT_ERR;
     if (host->subscribe(mod,"FrameStart",MT_PRIORITY_LOW,frame,NULL) != MT_OK) return MT_ERR;
     host->log(mod,MT_LOG_INFO,"Minimap loaded.");
     return MT_OK;

@@ -19,3 +19,5 @@ void overlay_status(void);
 void overlay_pokemon_expand(MtHookCtx *ctx);
 void overlay_zoom_uv(uint64_t subject, uint64_t pane, uint64_t vertex, uint64_t values, uint64_t caller, uint64_t stack);
 #endif
+
+bool overlay_guard_allowed(uint64_t owner);

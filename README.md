@@ -32,8 +32,11 @@ Hosts without Modtopia cannot load this native plugin.
    The host may update its generated game code to include the required hooks.
 
 **Known beta issue:** crashes have been reported with Show all Pokemon enabled
-on Recompia 0.21.0. Leave that setting off if affected; this update adds
-diagnostics. Enabling Extended troubleshooting log can help me identify the crash if you send me your pkp_crash.txt and pkp.log after a crash before restarting the game.
+on Recompia 0.21.0. This version can skip some invalid minimap draws, but the
+cause is still under investigation. Leave Show all Pokemon off if affected.
+If a warning appears, send me the current game log before restarting. For crashes,
+also include the crash report. Extended troubleshooting log adds more detail and
+is off by default.
 
 ## Settings
 
@@ -57,11 +60,12 @@ diagnostics. Enabling Extended troubleshooting log can help me identify the cras
 
 The mod makes **no network requests**, uploads no data and contains no telemetry.
 It reads and writes validated game memory through Modtopia and calls existing
-game functions to display the minimap. Normal load/toggle/error messages and
+game functions to display the minimap. Normal load/toggle/error messages, rejection warnings and
 optional troubleshooting output go to the host's existing log. The mod creates
 no profiling dumps or separate diagnostic files. Extended logging is off by default.
 When enabled, it writes periodic settings, player-position and rendering details
-to the existing game log. Nothing is uploaded automatically. Review logs for
+to the existing game log. If an invalid minimap draw is skipped, a notification
+asks you to manually share the log. Nothing is uploaded automatically. Review logs for
 personal information before sharing them.
 
 ## Build from source

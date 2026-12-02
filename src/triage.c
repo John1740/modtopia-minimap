@@ -1,5 +1,6 @@
 /* Optional beta troubleshooting. Bounded samples; no guest writes, extra guest calls or files. */
 #include "triage.h"
+#include "trace.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
@@ -49,6 +50,7 @@ void triage_expand(bool ok) {
 int triage_hook(MtHookCtx *ctx,void *user) {
     if (!atomic_load_explicit(&enabled,memory_order_relaxed)) return MT_CONTINUE;
     unsigned kind=(unsigned)(uintptr_t)user;if(kind>1) return MT_CONTINUE;
+    trace_hook(ctx,user);
     Event e={.frame=atomic_load_explicit(&frame_now,memory_order_relaxed)};
     e.pointer=host->reg_get(ctx,kind?24:0);
     e.extra=host->reg_get(ctx,kind?27:20);
@@ -79,7 +81,7 @@ void triage_frame(uint64_t frame,bool force) {
     if(!lock())return;
     Snapshot s=state;unlock();last_report=frame;
     char line[1000];
-    snprintf(line,sizeof line,"MinimapTrace v=0.2.1 frame=%llu logging=%d map=%d pokemon=%d scale=%.3f configured_zoom=%.6f zoom_enabled=%d zoom_valid=%d active=%d phase=%u corner=%s visibility_key=%s zoom_key=%s status_key=%s counters(zoom/expanded/expand_fail/resource/ui/bad_ui/skipped)=%llu/%llu/%llu/%llu/%llu/%llu/%llu reason=%s effective_zoom=%.6f player=(%.3f,%.3f,%.3f) origin=(%.3f,%.3f) extent=(%.3f,%.3f) texture=(%.3f,%.3f)",
+    snprintf(line,sizeof line,"MinimapTrace v=0.2.2 frame=%llu logging=%d map=%d pokemon=%d scale=%.3f configured_zoom=%.6f zoom_enabled=%d zoom_valid=%d active=%d phase=%u corner=%s visibility_key=%s zoom_key=%s status_key=%s counters(zoom/expanded/expand_fail/resource/ui/bad_ui/skipped)=%llu/%llu/%llu/%llu/%llu/%llu/%llu reason=%s effective_zoom=%.6f player=(%.3f,%.3f,%.3f) origin=(%.3f,%.3f) extent=(%.3f,%.3f) texture=(%.3f,%.3f)",
       (unsigned long long)frame,active,host->config_bool(self,"map_enabled"),host->config_bool(self,"pokemon_markers"),host->config_number(self,"map_scale"),host->config_number(self,"map_zoom"),s.zoom_enabled,s.zoom_valid,s.active,s.phase,host->config_string(self,"map_corner"),host->config_string(self,"toggle_key"),host->config_string(self,"zoom_key"),host->config_string(self,"status_key"),
       (unsigned long long)s.zoom_calls,(unsigned long long)s.expanded,(unsigned long long)s.expand_fail,(unsigned long long)s.resources,(unsigned long long)s.ui,(unsigned long long)s.bad_ui,(unsigned long long)atomic_load(&skipped),s.reason,s.zoom,s.player[0],s.player[1],s.player[2],s.origin[0],s.origin[1],s.extent[0],s.extent[1],s.texture[0],s.texture[1]);
     host->log(self,MT_LOG_INFO,line);

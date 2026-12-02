@@ -1,6 +1,6 @@
 id = "minimap"
 name = "Minimap"
-version = "0.2.1"
+version = "0.2.2"
 authors = ["John"]
 description = "Outdoor minimap with player-follow zoom, adjustable size and corner placement. No network access."
 license = "MIT"
@@ -94,7 +94,7 @@ key = "extended_log"
 type = "bool"
 default = false
 label = "Extended troubleshooting log"
-description = "For testing: periodically records settings, zoom failures and icon resources to the regular game log. No network access."
+description = "Adds detailed reports to the game log to help investigate problems. Off by default; minimap protection still works when off. No network access."
 
 [[settings]]
 key = "support_status"
@@ -278,3 +278,69 @@ name = "diag_ui_texture"
 target = "main+0x1f658b8"
 word = 0x79406f08
 kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "diag_marker_entry"
+target = "main+0xf6656c"
+word = 0xd503237f
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "diag_texture_lookup"
+target = "main+0x1f65878"
+word = 0x72001c1f
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "diag_cache_bind"
+target = "main+0xebeb3c"
+word = 0xf9405e80
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "diag_cache_reset"
+target = "main+0xebe798"
+word = 0xf9165a7f
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "diag_cache_reset_direct"
+target = "main+0xebef1c"
+word = 0xf916581f
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "diag_binding_emit"
+target = "main+0x1f67e84"
+word = 0xf94202a8
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "diag_binding_read"
+target = "main+0x1f65b28"
+word = 0xf90027e8
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "diag_command_copy_virtual"
+target = "main+0x1f651f4"
+word = 0xa9452009
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "diag_command_copy_raw"
+target = "main+0x1f65270"
+word = 0xa940356c
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "diag_geometry_emit"
+target = "main+0x1f648d4"
+word = 0xf9420268
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "guard_draw"
+target = "main+0x1f65834"
+word = 0x71001d1f
+kind = "take_over"

@@ -35,7 +35,7 @@ struct MtHookCtx { uint64_t regs[34]; float vectors[32][4]; };
 static double map_zoom=1.75;
 static const char *zoom_shortcut="F10";
 typedef struct Hook { char name[64]; MtHookFn fn; void *user; } Hook;
-static Hook hooks[32];
+static Hook hooks[64];
 static unsigned nhooks, writes, guest_calls, register_writes, canvas_opens, canvas_closes, terrain_binds, terrain_restores;
 static MtEventFn frame_handler;
 static void *frame_user;
@@ -46,7 +46,11 @@ static unsigned position_writes, status_messages;
 static bool support_status, fail_order, zoom_key, zoom_scenario;
 static bool extended_log;
 static bool saw_crop_rejection,saw_applied,saw_bad_pointer;
-static unsigned trace_reports;
+static unsigned trace_reports, notifications, provenance_reports;
+static unsigned lineage_virtual, lineage_raw, lineage_chained, lineage_miss;
+static unsigned lifetime_good, lifetime_changed, lifetime_reset;
+static bool saw_lookup_match, saw_resource_actor, saw_resource_fallback;
+static int notify_player(MtMod *m,const char *text,double seconds) { (void)m;assert(seconds>0);assert(text&&*text);++notifications;return MT_OK; }
 static bool pokemon_markers, allow_register_override, fail_register_override;
 static unsigned order_calls;
 static bool transform_scenario;
@@ -99,7 +103,7 @@ static int mem_write(uint64_t a, const void *v, size_t n) {
     memcpy(p, v, n); return MT_OK;
 }
 static int reg_write(MtHookCtx *ctx, int reg, uint64_t v) {
-    assert(allow_register_override && reg==28);++register_writes;
+    assert(allow_register_override && (reg==28||reg==8));++register_writes;
     if (fail_register_override) return MT_ERR_STATE;
     ctx->regs[reg]=v;return MT_OK;
 }
@@ -178,9 +182,20 @@ static uint64_t reg_get(MtHookCtx *ctx, int reg) { assert(reg >= 0 && reg < 34);
 static uint64_t module_base(const char *name) { return !strcmp(name, "main") ? MAIN : 0; }
 static void log_line(MtMod *m, int level, const char *line) { (void)m; (void)level; if (!strncmp(line,"Minimap status:",15)) ++status_messages; if(strstr(line,"MinimapTrace v=")){++trace_reports;if(strstr(line,"reason=applied-outside"))saw_crop_rejection=true;if(strstr(line,"reason=applied"))saw_applied=true;}
     if(strstr(line,"MinimapTrace suspicious-ui-texture"))saw_bad_pointer=true;
+    if(strstr(line,"MarkerTrace resource")&&strstr(line,"actor_valid=1")&&strstr(line,"internal_id=4")&&strstr(line,"icon=123"))saw_resource_actor=true;
+    if(strstr(line,"MarkerTrace resource")&&strstr(line,"fallback=1"))saw_resource_fallback=true;
+    if(strstr(line,"LifetimeTrace lookup")&&strstr(line,"match=1")&&strstr(line,"map=1")){
+        if(strstr(line,"payload_changed=0")&&strstr(line,"descriptor_changed=0"))++lifetime_good;
+        if(strstr(line,"descriptor_changed=1"))++lifetime_changed;
+    }
+    if(strstr(line,"LifetimeTrace copies")&&strstr(line,"virtual_misses=1"))++lineage_miss;
+    if(strstr(line,"LifetimeTrace copies")&&strstr(line,"virtual_hits=2")&&strstr(line,"raw_hits=1")){++lineage_virtual;++lineage_raw;}
+    if(strstr(line,"LifetimeTrace lookup")&&strstr(line,"match=1")&&strstr(line,"copy_depth=2"))++lineage_chained;
+    if(strstr(line,"LifetimeTrace reset"))++lifetime_reset;
+    if(strstr(line,"MarkerTrace invalid-ui")){++provenance_reports;if(strstr(line,"lookup_matched=1"))saw_lookup_match=true;}
     puts(line); }
 static int hook(MtMod *m, const char *name, MtHookFn fn, void *user) {
-    (void)m; assert(nhooks < 32);
+    (void)m; assert(nhooks < 64);
     snprintf(hooks[nhooks].name, sizeof hooks[nhooks].name, "%s", name);
     hooks[nhooks].fn = fn; hooks[nhooks].user = user; ++nhooks; return MT_OK;
 }
@@ -237,9 +252,9 @@ static void step(uint64_t number, bool key) {
 static void invoke_ctx(const char *name, MtHookCtx *ctx) {
     for (unsigned i = 0; i < nhooks; ++i) if (!strcmp(hooks[i].name, name)) {
         MtHookCtx original = *ctx;
-        allow_register_override=!strcmp(name,"pokemon_expand");
+        allow_register_override=!strcmp(name,"pokemon_expand")||!strcmp(name,"guard_draw");
         assert(hooks[i].fn(ctx, hooks[i].user) == MT_CONTINUE);
-        if (allow_register_override) original.regs[28]=ctx->regs[28];
+        if (allow_register_override) {int r=!strcmp(name,"guard_draw")?8:28;original.regs[r]=ctx->regs[r];}
         allow_register_override=false;
         assert(!memcmp(ctx, &original, sizeof original)); return;
     }
@@ -757,10 +772,116 @@ static void overlay_scenario(void) {
     player_zoom[0]=110.25f;put(HEAP+0x1c1000,player_zoom,12);
     MtHookCtx bad_texture={0};bad_texture.regs[24]=0x800000008ull;
     unsigned no_writes=writes,no_calls=guest_calls;
+    /* Known Pokemon caller: correlate helper to resource through the exact
+       native helper stack size; null+fallback is recorded without rejection. */
+    MtHookCtx marker={0};marker.regs[MT_REG_SP]=HEAP+0x1d0800;
+    marker.regs[30]=MAIN+0xf65a78;marker.regs[19]=4;marker.regs[4]=123;
+    u16(HEAP+0x1d080c,0x2001);invoke_ctx("diag_marker_entry",&marker);
+    marker.regs[MT_REG_SP]-=0xe0;marker.regs[0]=HEAP+0x1d1000;
+    marker.regs[20]=55;marker.regs[21]=66;
+    invoke_ctx("diag_icon_resource",&marker);
+    marker.regs[0]=0;u8(marker.regs[MT_REG_SP]+0x10,1);
+    invoke_ctx("diag_icon_resource",&marker);
+    /* Queue -> consume -> cached view -> binding command -> renderer lookup.
+       Use synthetic memory only. Changing a nested pointer must appear in
+       evidence without observer writes or a deliberate native crash. */
+    {
+    step(1180,false);
+    no_writes=writes;no_calls=guest_calls;
+    const uint64_t lo=HEAP+0x1d4000,lr=HEAP+0x1d4800,lt=HEAP+0x1d5000;
+    const uint64_t lv=HEAP+0x1d6000,ld=HEAP+0x1d7000,lc=HEAP+0x1d8000;
+    u64(lo+0xd0,lr);u64(lo+0x2ca8,lt);u64(lo+0x2cb0,1);u64(lo+0x2cb8,100);
+    u32(lt,2);u64(lt+8,lv);u64(lt+0x10,HEAP+0x1d9000);u64(lv+0x38,ld);
+    MtHookCtx enqueue={0};enqueue.regs[8]=lo;enqueue.regs[9]=0;
+    enqueue.regs[1]=lr;enqueue.regs[30]=MAIN+0xf667cc;
+    invoke_ctx("map_enqueue",&enqueue);
+    MtHookCtx consume={0};consume.regs[0]=lo;consume.regs[1]=lr;consume.regs[MT_REG_SP]=HEAP+0x1da000;
+    invoke_ctx("map_consume",&consume);
+    MtHookCtx binding={0};binding.regs[20]=lo;binding.regs[19]=lr;binding.regs[1]=lt;binding.regs[MT_REG_SP]=consume.regs[MT_REG_SP]-0xb0;
+    unsigned lifetime_writes=writes,lifetime_calls=guest_calls,lifetime_regs=register_writes;
+    invoke_ctx("diag_cache_bind",&binding);
+    u32(lc,5);u64(lc+8,lt);
+    MtHookCtx emit={0};emit.regs[8]=lc;emit.regs[19]=lt;emit.regs[21]=HEAP+0x1db000;invoke_ctx("diag_binding_emit",&emit);
+    MtHookCtx cp={0};cp.regs[0]=lc;cp.regs[25]=lc+0x200;invoke_ctx("diag_command_copy_virtual",&cp);
+    put(lc+0x200,mapped(lc,0x60),0x60);
+    cp.regs[11]=lc+0x200;cp.regs[16]=lc+0x400;invoke_ctx("diag_command_copy_raw",&cp);
+    put(lc+0x400,mapped(lc+0x200,0x60),0x60);
+    /* Tampered source must not inherit provenance; copy miss is explicit. */
+    u64(lc+8,lt+0x20);cp.regs[0]=lc;cp.regs[25]=lc+0x600;invoke_ctx("diag_command_copy_virtual",&cp);
+    put(lc+0x600,mapped(lc,0x60),0x60);u64(lc+8,lt);
+    MtHookCtx reader={0};reader.regs[8]=lt;reader.regs[20]=lc+0x400;reader.regs[21]=HEAP+0x1dc000;reader.regs[MT_REG_SP]=HEAP+0x1dd000;
+    invoke_ctx("diag_binding_read",&reader);
+    u64(reader.regs[MT_REG_SP]+0x48,lt);u64(reader.regs[MT_REG_SP]+0x40,ld);reader.regs[0]=1;
+    invoke_ctx("diag_texture_lookup",&reader);
+    /* Guard individual geometry, including its copy, rather than assuming a
+       map-origin binding proves ownership of all following draws. */
+    const uint64_t geometry=lc+0x800,copy=lc+0xa00,context=HEAP+0x1db000,backend=HEAP+0x1d9300;
+    u64(lo+0xb8,backend);u64(backend+8,context);u64(context+0x418,lt);
+    u32(geometry,0);u64(geometry+8,0x3f8000003f800000ull);
+    MtHookCtx geo={0};geo.regs[8]=geometry;geo.regs[19]=context;geo.regs[MT_REG_SP]=consume.regs[MT_REG_SP]-0x140;
+    u64(geo.regs[MT_REG_SP]+0x70,MAIN+0xebedd8);invoke_ctx("diag_geometry_emit",&geo);
+    cp.regs[0]=geometry;cp.regs[25]=copy;invoke_ctx("diag_command_copy_virtual",&cp);put(copy,mapped(geometry,0x60),0x60);
+    u64(reader.regs[21]+8,HEAP+0x1de000);u64(HEAP+0x1de0d8,HEAP+0x1d9000);u32(HEAP+0x1d9008,1);
+    MtHookCtx draw=reader;draw.regs[8]=0;draw.regs[20]=copy;
+    allow_register_override=true;
+    invoke_ctx("guard_draw",&draw);assert(draw.regs[8]==0); /* Valid draw untouched. */
+    draw.regs[8]=0;invoke_ctx("guard_draw",&draw);assert(draw.regs[8]==0); /* One-shot. */
+    u64(lv+0x38,0x800000008ull);invoke_ctx("guard_draw",&draw);assert(draw.regs[8]==8);
+    draw.regs[8]=0;fail_register_override=true;invoke_ctx("guard_draw",&draw);assert(draw.regs[8]==0);fail_register_override=false;
+    u64(lv+0x38,0);invoke_ctx("guard_draw",&draw);assert(draw.regs[8]==0); /* Native NULL. */
+    u64(lv+0x38,ld);u64(copy+8,123);invoke_ctx("guard_draw",&draw);assert(draw.regs[8]==0); /* Reused geometry. */
+    u64(copy+8,0x3f8000003f800000ull);draw.regs[20]=copy+0x100;invoke_ctx("guard_draw",&draw);assert(draw.regs[8]==0); /* Unowned. */
+    draw.regs[20]=copy;u32(widget+0xa4,3);u64(lv+0x38,0x800000008ull);invoke_ctx("guard_draw",&draw);assert(draw.regs[8]==0); /* Menu. */
+    u32(widget+0xa4,0);u64(lv+0x38,ld);allow_register_override=false;
+    assert(register_writes==lifetime_regs+2 && writes==lifetime_writes && guest_calls==lifetime_calls);
+    extended_log=false;step(1180,false);draw.regs[8]=0;u64(lv+0x38,0x800000008ull);
+    unsigned off_regs=register_writes,off_writes=writes,off_calls=guest_calls;
+    invoke_ctx("guard_draw",&draw);assert(draw.regs[8]==8 && register_writes==off_regs+1);
+    assert(writes==off_writes && guest_calls==off_calls);
+    draw.regs[8]=0;u64(lv+0x38,ld);invoke_ctx("guard_draw",&draw);assert(draw.regs[8]==0);
+    extended_log=true;step(1180,false);
+    no_writes=writes;no_calls=guest_calls;
+    puts("Release guard remains active with extended diagnostics OFF; valid texture untouched: PASS");
+
+    lifetime_regs=register_writes;
+    puts("Guard: owned copied draw, valid draw, unreadable descriptor, host refusal, NULL fallback, stale/unowned geometry and menu exclusion: PASS");
+    /* Observe a reset and changed nested descriptor, while both descriptors
+       remain readable. This tests comparison, not crash prevention. */
+    MtHookCtx reset={0};reset.regs[0]=lo;invoke_ctx("diag_cache_reset_direct",&reset);
+    u64(lv+0x38,ld+0x100);u64(reader.regs[MT_REG_SP]+0x40,ld+0x100);
+    invoke_ctx("diag_texture_lookup",&reader);
+    assert(writes==no_writes && guest_calls==no_calls && register_writes==lifetime_regs);
+    /* Restore the earlier overlay fixture after registering a second canvas. */
+    invoke_ctx("map_enqueue",&queued);
+    /* Existing F8 dump below must include both healthy and changed samples. */
+    }
+    /* Invalid native texture: trace the lookup and command immediately;
+       diagnostics must not write registers, guest memory or call the guest. */
+    bad_texture.regs[MT_REG_SP]=HEAP+0x1d0000;
+    bad_texture.regs[21]=HEAP+0x1d0100;
+    bad_texture.regs[20]=HEAP+0x1d0200;
+    bad_texture.regs[22]=HEAP+0x1d0200;
+    bad_texture.regs[27]=27;
+    u64(HEAP+0x1d0040,0x800000008ull);u64(HEAP+0x1d0048,HEAP+0x1d0300);
+    invoke_ctx("diag_texture_lookup",&bad_texture);
+    unsigned reg_before=register_writes;
     invoke_ctx("diag_ui_texture",&bad_texture);assert(saw_bad_pointer);
+    assert(lifetime_good>0 && lifetime_changed>0 && lifetime_reset>0);
+    assert(lineage_virtual>0 && lineage_raw>0 && lineage_chained>0 && lineage_miss>0);
+    assert(provenance_reports==1 && saw_lookup_match && saw_resource_actor && saw_resource_fallback && register_writes==reg_before);
+    unsigned notices_before=notifications;step(1180,false);assert(notifications==notices_before+1);
+    invoke_ctx("diag_ui_texture",&bad_texture);step(1180,false);
+    assert(provenance_reports==1 && notifications==notices_before+1);
+
     assert(writes==no_writes && guest_calls==no_calls);
     support_status=false;extended_log=false;step(1180,false);unsigned reports_before=trace_reports;
+    toggle_now=false;step(1180,false);notices_before=notifications;toggle_now=true;step(1180,false);step(1180,false);
+    assert(notifications==notices_before);toggle_now=false;step(1180,false);
+    toggle_now=true;step(1180,false);assert(notifications==notices_before);
+    toggle_now=false;step(1180,false);
+
     invoke_ctx("diag_ui_texture",&bad_texture);step(1180,false);assert(trace_reports==reports_before);
+    puts("Private tracing: immediate matched lookup evidence; no guest/register writes; deferred one-time notification and repeat throttling: PASS");
     puts("Edge zoom: 1.5x and 2x both apply at the old rejection boundary; suspicious UI pointer logged read-only; logging-off stops periodic output: PASS");
     zoom_key=true;step(1180,false);zoom_key=false;step(1180,false);
     uv_writes=writes;invoke_ctx("map_zoom_uv",&uv);assert(writes==uv_writes);
@@ -819,7 +940,7 @@ static void overlay_scenario(void) {
     puts("Native title header padding preservation and reuse: PASS");
     puts("Title native creation/reuse, localized ID input, menu exclusion, disabled-minimap suppression and fault recovery: PASS");
     puts("Corner presets, 6-unit padding, default scale, manual offsets and menu restore: PASS");
-    assert(register_writes == 0);
+    assert(register_writes == 3); /* Two accepted skips (logging ON/OFF) and one refused write. */
     puts("Opacity propagation, queue attribution/consumption, canvas nonmutation, composition and context tests: PASS");
 }
 
@@ -875,15 +996,20 @@ int main(int argc, char **argv) {
                 .vreg_get = vreg_read, .vreg_set = vreg_write, .mem_read = mem_read, .mem_write = mem_write,
                 .module_base = module_base, .call_guest = call_guest, .subscribe = subscribe,
                 .config_bool = config_bool, .config_number = config_number, .config_string = config_string,
-                .frame = frame, .data_dir = data_dir, .key_down = key_down};
+                .frame = frame, .data_dir = data_dir, .key_down = key_down, .notify = notify_player};
+    if (argc > 3 && !strcmp(argv[3],"no-notify")) {
+        h.notify=NULL;assert(init(&h,&mod)==MT_OK && nhooks==39);
+        pokemon_scenario();assert(notifications==0);
+        unload_module(library);puts("Unavailable notification API: gameplay toggles remain usable: PASS");return 0;
+    }
     if (argc > 3 && !strcmp(argv[3],"pokemon-test")) {
-        assert(init(&h,&mod)==MT_OK && nhooks==28);pokemon_scenario();unload_module(library);return 0;
+        assert(init(&h,&mod)==MT_OK && nhooks==39);pokemon_scenario();unload_module(library);return 0;
     }
     if (argc > 3 && !strcmp(argv[3],"newer-host")) {
         /* API 0.7 appends save_identity; API 0.6 mods must use only the prefix. */
         struct { MtHost host; void *save_identity; } newer = {h, NULL};
         newer.host.size = sizeof newer; newer.host.api_version = 7;
-        assert(init(&newer.host,&mod) == MT_OK && nhooks == 28);
+        assert(init(&newer.host,&mod) == MT_OK && nhooks == 39);
         overlay_scenario(); unload_module(library);
         puts("API 0.6 plugin on API 0.7 extended host: PASS"); return 0;
     }
@@ -894,6 +1020,6 @@ int main(int argc, char **argv) {
         assert(init(&h,&mod) == MT_ERR_VERSION && !nhooks && !frame_handler);
         puts("Unsupported build/API rejected: PASS"); return 0;
     }
-    assert(init(&h,&mod) == MT_OK && nhooks == 28);
+    assert(init(&h,&mod) == MT_OK && nhooks == 39);
     overlay_scenario(); unload_module(library); return 0;
 }
