@@ -35,7 +35,7 @@ decimal settings failing to load or save correctly.
    The host may update its generated game code to include the required hooks.
 
 **Beta testing:** previous crashes with Show all Pokemon are not yet confirmed fixed.
-This update changes texture handling and improves error reports. If a warning appears,
+This update improves troubleshooting reliability and error reports. If a warning appears,
 send me the current game log before restarting. For crashes, also include the crash
 report. Enable Extended troubleshooting log when testing to collect more detail;
 it is off by default.

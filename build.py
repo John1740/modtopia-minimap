@@ -48,7 +48,7 @@ def check_binary(binary, target):
 
 def build_inputs():
     paths = [ROOT / name for name in ("mod.toml", "README.md", "LICENSE", "build.py",
-             "tests/test_host.c", "tests/test_native_cache.c", "tests/levels_test.c", "tests/combined_test.c", "tests/support_test.c", "tests/events_test.c", "scripts/toolchain.json", "vendor/modtopia/UPSTREAM.json",
+             "tests/test_host.c", "tests/wait_test.c", "tests/test_native_cache.c", "tests/levels_test.c", "tests/combined_test.c", "tests/support_test.c", "tests/events_test.c", "scripts/toolchain.json", "vendor/modtopia/UPSTREAM.json",
              "vendor/modtopia/LICENSE", "vendor/modtopia/include/modtopia/modtopia.h")]
     paths += sorted((ROOT / "src").glob("*"))
     return {p.relative_to(ROOT).as_posix(): sha256(p.read_bytes()) for p in paths if p.is_file()}
@@ -80,7 +80,7 @@ def build_target(zig, target, directory, mod, inputs, skip_tests):
                ZIG_LOCAL_CACHE_DIR=str(ROOT / "build/zig-local"))
     def run(*command):
         subprocess.run([str(x) for x in command], cwd=ROOT, env=env, check=True)
-    flags = ["-target", TARGETS[target][0], "-std=c11", "-O2", "-g0", "-s",
+    flags = ["-target", TARGETS[target][0], "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-O2", "-g0", "-s",
              f"-ffile-prefix-map={ROOT}=.", "-Wall", "-Wextra", "-Werror", "-I", ROOT / "vendor/modtopia/include"]
     libraries = [] if target == "windows-x64" else ["-lm", "-pthread"]
     binary = out / TARGETS[target][1]
@@ -107,6 +107,9 @@ def build_target(zig, target, directory, mod, inputs, skip_tests):
         combined_test = out / ("combined_test.exe" if sys.platform == "win32" else "combined_test")
         run(zig, "cc", *flags, ROOT / "tests/combined_test.c", *libraries, "-o", combined_test)
         run(combined_test)
+        wait_test = out / ("wait_test.exe" if sys.platform == "win32" else "wait_test")
+        run(zig, "cc", *flags, ROOT / "tests/wait_test.c", *libraries, "-o", wait_test)
+        run(wait_test)
         support_test = out / ("support_test.exe" if sys.platform == "win32" else "support_test")
         run(zig, "cc", *flags, ROOT / "tests/support_test.c", ROOT / "src/support.c", "-o", support_test)
         run(support_test)

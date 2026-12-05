@@ -11,6 +11,7 @@
 #include <string.h>
 #ifndef _WIN32
 #include <pthread.h>
+#include <time.h>
 #endif
 #define U(x) ((unsigned long long)(x))
 enum { NOWNER=64, NSLOT=4096, NVIEW=4096, NCANDIDATE=512, NCMD=32768, NPACKET=4096,
@@ -25,8 +26,8 @@ typedef struct {uint64_t address,epoch,publication,retire,teardown,returned;bool
 typedef struct {uint64_t address,birth,write,owner,view,type,loss_at_write;} Slot;
 typedef struct {
     uint64_t owner,birth,registration,reset,consume,group,request,key;
-    uint64_t wrapper,slot_write,view,view_epoch,view_publication,descriptor,coverage,loss_at_bind;
-    unsigned origin;bool reset_known,view_known,view_creation_observed,view_publication_interval;
+    uint64_t wrapper,slot_write,view,view_epoch,view_publication,descriptor,bind_descriptor,teardown_at_bind,coverage,loss_at_bind;
+    unsigned origin;bool reset_known,view_known,view_creation_observed,view_publication_interval,bind_descriptor_observed;
 } Identity;
 typedef struct {
     uint64_t address,id,parent,root,backend,source_epoch,packet,packet_id;
@@ -38,7 +39,9 @@ typedef struct {uint64_t address,id,bundle,generation,packet,packet_id;} Node;
 typedef struct {uint64_t address,generation,writer,manager;} Bundle;
 typedef struct {uint64_t id,bundle,manager,stages,count,q,qsize,a,asize,fp,sp,thread;bool active;} Batch;
 typedef struct {uint64_t seq,frame,thread,a,b,c,d;unsigned kind;} Event;
+typedef struct {uint64_t count[6],last_view[6];} LifecycleMisses;
 typedef struct {
+    LifecycleMisses lifecycle_misses;
     bool present,printed;unsigned area,stage;const char *reason;
     uint64_t event,frame,thread,command,copy,packet,packet_id,node,list_generation,lease;
     uint64_t actual_view,actual_descriptor,actual_slot,actual_epoch,actual_publication,dead,loss;
@@ -47,6 +50,9 @@ typedef struct {
 static const MtHost *host;static MtMod *self;static uint64_t base;
 static atomic_flag guard=ATOMIC_FLAG_INIT;
 static atomic_uint_fast64_t frame_now,loss;
+/* Independent atomic telemetry: losing the recorder lock must not lose the
+   fact that a lifecycle observation was dropped. No retry or guest mutation. */
+static atomic_uint_fast64_t view_lock_misses[6],last_missed_view[6];
 static atomic_bool enabled,notify_pending,flush_pending;
 static Owner owners[NOWNER];static Slot slots[NSLOT];static View views[NVIEW];
 /* Unrelated views cannot consume the protected map-view budget. */
@@ -95,8 +101,72 @@ static uint64_t thread_id(void){
     return (uint64_t)(uintptr_t)pthread_self();
 #endif
 }
-static bool lock(void){if(!atomic_flag_test_and_set_explicit(&guard,memory_order_acquire))return true;atomic_fetch_add(&loss,1);return false;}
-static void unlock(void){atomic_flag_clear_explicit(&guard,memory_order_release);}
+/* Finite recorder contention budget; never wait recursively.
+   This changes game-thread scheduling and cannot establish absence of a race. */
+#define WAIT_BUDGET_NS UINT64_C(100000)
+static _Thread_local bool recorder_owned;
+static atomic_uint_fast64_t wait_contended,wait_recovered,wait_timeouts,wait_reentrant;
+static atomic_uint_fast64_t wait_clock_failures,wait_total_ns,wait_sampled_max_ns,wait_over_budget;
+#ifdef _WIN32
+static LARGE_INTEGER wait_clock_frequency;
+#endif
+static uint64_t recorder_clock_ns(void){
+#ifdef COMBINED_WAIT_TEST
+    return test_wait_clock();
+#elif defined(_WIN32)
+    LARGE_INTEGER ticks;if(!wait_clock_frequency.QuadPart||!QueryPerformanceCounter(&ticks))return 0;
+    return (uint64_t)((double)ticks.QuadPart*(1000000000.0/(double)wait_clock_frequency.QuadPart));
+#else
+    struct timespec t;if(clock_gettime(CLOCK_MONOTONIC,&t))return 0;
+    return (uint64_t)t.tv_sec*UINT64_C(1000000000)+(uint64_t)t.tv_nsec;
+#endif
+}
+static void recorder_relax(void){
+#ifdef COMBINED_WAIT_TEST
+    test_wait_relax();
+#else
+    platform_yield();
+#endif
+}
+static void wait_elapsed(uint64_t start,uint64_t end){
+    if(!start||end<start)return;uint64_t elapsed=end-start;
+    atomic_fetch_add_explicit(&wait_total_ns,elapsed,memory_order_relaxed);
+    uint64_t old=atomic_load_explicit(&wait_sampled_max_ns,memory_order_relaxed);
+    if(elapsed>old)atomic_compare_exchange_strong_explicit(&wait_sampled_max_ns,&old,elapsed,memory_order_relaxed,memory_order_relaxed);
+    if(elapsed>WAIT_BUDGET_NS)atomic_fetch_add_explicit(&wait_over_budget,1,memory_order_relaxed);
+}
+static bool lock(void){
+    if(recorder_owned){atomic_fetch_add(&wait_reentrant,1);atomic_fetch_add(&loss,1);return false;}
+    if(!atomic_flag_test_and_set_explicit(&guard,memory_order_acquire)){recorder_owned=true;return true;}
+    atomic_fetch_add(&wait_contended,1);uint64_t start=recorder_clock_ns(),now=start;
+    if(!start){atomic_fetch_add(&wait_clock_failures,1);atomic_fetch_add(&loss,1);return false;}
+    for(unsigned n=0;n<4096;++n){
+        now=recorder_clock_ns();
+        if(!now||now<start){atomic_fetch_add(&wait_clock_failures,1);break;}
+        if(now-start>=WAIT_BUDGET_NS)break;
+        if(!atomic_flag_test_and_set_explicit(&guard,memory_order_acquire)){
+            recorder_owned=true;atomic_fetch_add(&wait_recovered,1);wait_elapsed(start,recorder_clock_ns());return true;
+        }
+        if((n&31)==31)recorder_relax();
+    }
+    wait_elapsed(start,now);atomic_fetch_add(&wait_timeouts,1);atomic_fetch_add(&loss,1);return false;
+}
+static void unlock(void){recorder_owned=false;atomic_flag_clear_explicit(&guard,memory_order_release);}
+static void print_wait_stats(const char *scope){char s[750];
+    snprintf(s,sizeof s,"RecorderWait scope=%s budget_us=100 contended=%llu recovered=%llu timeouts=%llu same_thread_reentries=%llu clock_failures=%llu total_thread_wait_us=%.3f sampled_max_wait_us=%.3f over_budget_samples=%llu; elapsed-is-thread-time-summed-not-frame-time scheduler-may-overshoot no-unbounded-retry",scope,U(atomic_load(&wait_contended)),U(atomic_load(&wait_recovered)),U(atomic_load(&wait_timeouts)),U(atomic_load(&wait_reentrant)),U(atomic_load(&wait_clock_failures)),(double)atomic_load(&wait_total_ns)/1000.0,(double)atomic_load(&wait_sampled_max_ns)/1000.0,U(atomic_load(&wait_over_budget)));host->log(self,MT_LOG_INFO,s);
+}
+static bool view_lock(unsigned kind,uint64_t address){
+    if(lock())return true;
+    atomic_store_explicit(&last_missed_view[kind],address,memory_order_relaxed);
+    atomic_fetch_add_explicit(&view_lock_misses[kind],1,memory_order_relaxed);
+    return false;
+}
+static LifecycleMisses lifecycle_misses(void){LifecycleMisses out;
+    for(unsigned k=0;k<6;++k){out.count[k]=atomic_load_explicit(&view_lock_misses[k],memory_order_relaxed);out.last_view[k]=atomic_load_explicit(&last_missed_view[k],memory_order_relaxed);}return out;
+}
+static void print_lifecycle_misses(const char *scope,const LifecycleMisses *m){char s[1100];
+    snprintf(s,sizeof s,"CombinedAudit lifecycle-lock-misses scope=%s create=%llu publish=%llu retire=%llu teardown=%llu finalize_enter=%llu finalize_return=%llu last_create_view=%llx last_publish_view=%llx last_retire_view=%llx last_teardown_view=%llx last_finalize_enter_view=%llx last_finalize_return_view=%llx; counters-cover-all-probed-views; last-addresses-are-independent-best-effort-samples-not-ordered-event-pairs; zero-does-not-prove-all-native-routes-observed",scope,U(m->count[0]),U(m->count[1]),U(m->count[2]),U(m->count[3]),U(m->count[4]),U(m->count[5]),U(m->last_view[0]),U(m->last_view[1]),U(m->last_view[2]),U(m->last_view[3]),U(m->last_view[4]),U(m->last_view[5]));host->log(self,MT_LOG_INFO,s);
+}
 static bool rd(uint64_t a,void *v,size_t n){return a&&a<=UINT64_MAX-n&&host->mem_read(a,v,n)==MT_OK;}
 static uint64_t ptr(uint64_t a){uint64_t v=0;rd(a,&v,8);return v;}
 static bool region(uint64_t a,uint64_t n,uint64_t start,uint64_t size){return start&&size<=UINT64_MAX-start&&a>=start&&n<=size&&a-start<=size-n;}
@@ -143,6 +213,7 @@ static void incident(unsigned area,unsigned stage,const char *reason,const Comma
     Incident *i=&incidents[area][stage];*i=(Incident){.present=true,.area=area,.stage=stage,.reason=reason,
       .event=sequence,.frame=atomic_load(&frame_now),.thread=thread_id(),.loss=atomic_load(&loss)};
     if(cmd){i->expected=cmd->expected;i->command=cmd->address;i->copy=cmd->id;i->packet=cmd->packet;i->packet_id=cmd->packet_id;}
+    i->lifecycle_misses=lifecycle_misses();
     i->node=dispatch.valid?dispatch.node:0;i->lease=reader.id;i->list_generation=dispatch.generation;
     i->actual_view=actual_view;i->actual_descriptor=descriptor;
     Slot *s=cmd?slot_at(cmd->expected.wrapper,false):NULL;i->actual_slot=s?s->write:0;
@@ -156,10 +227,12 @@ static void incident(unsigned area,unsigned stage,const char *reason,const Comma
     atomic_store(&flush_pending,true);
     atomic_store(&notify_pending,true);
 }
-static void print_incident(const Incident *i){char s[2300];const Identity *x=&i->expected;
+static void print_incident(const Incident *i){print_wait_stats("first-incident");char s[2300];const Identity *x=&i->expected;
+    print_lifecycle_misses("first-incident-snapshot",&i->lifecycle_misses);
     snprintf(s,sizeof s,"CombinedAudit incident session=%llu area=%u stage=%u reason=%s frame=%llu thread=%llu event=%llu owner=%llx birth=%llu registration=%llu reset=%llu reset_known=%d consume=%llu group=%llu request=%llx key=%llx origin=%u wrapper=%llx expected_slot_write=%llu observed_slot_write=%llu expected_view=%llx expected_view_epoch=%llu view_epoch_known=%d observed_view=%llx observed_epoch=%llu observed_teardown_event=%llu expected_descriptor=%llx observed_descriptor=%llx command=%llx copy_id=%llu packet=%llx packet_id=%llu node=%llx list_generation=%llu reader_lease=%llu coverage_epoch=%llu recorder_loss=%llu action=observe-only; areas0=reset-overlap,1=slot-reuse,2=canvas-deletion,3=view-teardown,4=view-replacement,5=identity-mismatch; stage0=attempted,1=wrapper-read-completed,2=view-descriptor-read-completed; origin1=overlay,0=unknown",
       U(session),i->area,i->stage,i->reason,U(i->frame),U(i->thread),U(i->event),U(x->owner),U(x->birth),U(x->registration),U(x->reset),x->reset_known,U(x->consume),U(x->group),U(x->request),U(x->key),x->origin,U(x->wrapper),U(x->slot_write),U(i->actual_slot),U(x->view),U(x->view_epoch),x->view_known,U(i->actual_view),U(i->actual_epoch),U(i->dead),U(x->descriptor),U(i->actual_descriptor),U(i->command),U(i->copy),U(i->packet),U(i->packet_id),U(i->node),U(i->list_generation),U(i->lease),U(x->coverage),U(i->loss));host->log(self,MT_LOG_WARN,s);
     snprintf(s,sizeof s,"CombinedAudit publication-identity area=%u stage=%u expected_publication=%llu observed_publication=%llu expected_interval=%llu observed_interval=%llu; republication-is-not-proof-of-construction-or-resource-ownership",i->area,i->stage,U(x->view_publication),U(i->actual_publication),U(x->view_epoch),U(i->actual_epoch));host->log(self,MT_LOG_INFO,s);
+    snprintf(s,sizeof s,"CombinedAudit bind-provenance area=%u stage=%u teardown_already_recorded_at_bind=%llu bind_descriptor_observed=%d bind_descriptor=%llx historical_descriptor=%llx read_descriptor=%llx; bind-is-an-observation-not-construction-or-ownership-proof; historical-label-may-belong-to-a-prior-incarnation",i->area,i->stage,U(x->teardown_at_bind),x->bind_descriptor_observed,U(x->bind_descriptor),U(x->descriptor),U(i->actual_descriptor));host->log(self,MT_LOG_INFO,s);
     if(i->name[0]){snprintf(s,sizeof s,"CombinedAudit incident-label area=%u stage=%u historical_name=%.64s",i->area,i->stage,i->name);host->log(self,MT_LOG_INFO,s);}
     snprintf(s,sizeof s,"CombinedAudit incident-coverage area=%u stage=%u observation_chain=%s bind_loss=%llu current_loss=%llu; complete-means-no-recorded-gap-not-proof-of-all-native-routes",i->area,i->stage,i->observation_chain_complete?"no-recorded-gap":"unknown",U(x->loss_at_bind),U(i->loss));host->log(self,MT_LOG_INFO,s);
     snprintf(s,sizeof s,"CombinedAudit view-epoch-origin=%s; association-is-an-observed-map-binding-interval-not-a-witnessed-constructor",x->view_creation_observed?"observed-creation":x->view_publication_interval?"post-teardown-publication":x->view_known?"map-association":"unknown");host->log(self,MT_LOG_INFO,s);
@@ -202,7 +275,11 @@ void combined_reset(MtHookCtx *ctx,bool direct,bool after){if(!atomic_load(&enab
 }
 void combined_bind(MtHookCtx *ctx,bool overlay){last_bind.valid=false;if(!atomic_load(&enabled))return;
     uint64_t a=host->reg_get(ctx,20),wrapper=host->reg_get(ctx,1),req=host->reg_get(ctx,19);uint64_t raw[3]={0};
-    if(!rd(wrapper,raw,sizeof raw)||!lock())return;Owner *o=owner_at(a);
+    if(!rd(wrapper,raw,sizeof raw))return;
+    uint64_t bind_descriptor=0;
+    bool bind_descriptor_observed=(uint32_t)raw[0]==2&&raw[1]&&raw[1]<=UINT64_MAX-0x40&&
+        ptr(raw[1])==base+0x3401ca8&&rd(raw[1]+0x38,&bind_descriptor,8);
+    if(!lock())return;Owner *o=owner_at(a);
     if(o&&o->alive&&o->consume&&o->admitted&&o->request==req&&o->thread==thread_id()){
         o->phase=2;o->wrapper=wrapper;
         Slot *s=slot_at(wrapper,false);View *v=(uint32_t)raw[0]==2?view_at(raw[1],true):NULL;if(v){
@@ -214,7 +291,7 @@ void combined_bind(MtHookCtx *ctx,bool overlay){last_bind.valid=false;if(!atomic
             if(!v->name[0]&&ptr(v->address)==base+0x3401ca8){uint64_t label=ptr(v->address+0x10);v->descriptor=ptr(v->address+0x38);v->backing=ptr(v->address+0x40);for(unsigned n=0;n<64&&label;++n){unsigned char ch;if(label>UINT64_MAX-n||!rd(label+n,&ch,1)||!ch)break;v->name[n]=ch>=32&&ch<127?(char)ch:'?';}}
             v->tracked=true;v->last_owner=a;v->last_request=req;v->last_key=ptr(req+8);}
         last_bind.id=(Identity){.owner=a,.birth=o->birth,.registration=o->registration,.reset=o->reset,.consume=o->consume,.group=o->group,.request=req,.key=ptr(req+8),.wrapper=wrapper,
-            .slot_write=s&&s->birth==o->birth?s->write:0,.view=(uint32_t)raw[0]==2?raw[1]:0,.view_epoch=v?v->epoch:0,.view_publication=v?v->publication:0,.descriptor=v?v->descriptor:0,.coverage=coverage_epoch,.loss_at_bind=atomic_load(&loss),.origin=overlay?1:0,.reset_known=o->reset_known,.view_known=v&&(v->created||v->associated),.view_creation_observed=v&&v->created,.view_publication_interval=v&&v->publication_interval};
+            .slot_write=s&&s->birth==o->birth?s->write:0,.view=(uint32_t)raw[0]==2?raw[1]:0,.view_epoch=v?v->epoch:0,.view_publication=v?v->publication:0,.descriptor=v?v->descriptor:0,.bind_descriptor=bind_descriptor,.teardown_at_bind=v?v->teardown:0,.bind_descriptor_observed=bind_descriptor_observed,.coverage=coverage_epoch,.loss_at_bind=atomic_load(&loss),.origin=overlay?1:0,.reset_known=o->reset_known,.view_known=v&&(v->created||v->associated),.view_creation_observed=v&&v->created,.view_publication_interval=v&&v->publication_interval};
         last_bind.context=ptr(ptr(a+0xb8)+8);last_bind.valid=true;++binds;
     }unlock();
 }
@@ -248,7 +325,7 @@ static void check_read(unsigned stage,uint64_t actual_view,uint64_t descriptor){
     if(s&&x->slot_write&&s->owner==x->owner&&s->birth==x->birth&&s->write!=x->slot_write)incident(1,stage,"copied-command-reaches-rewritten-slot",c,actual_view,descriptor);
     if(stage>=1&&reading.view_loaded&&actual_view!=x->view)incident(5,stage,"completed-view-load-differs-from-copy",c,actual_view,descriptor);
     View *v=view_at(actual_view?actual_view:x->view,false);
-    if(v&&x->view_known&&(v->created||v->associated)&&v->epoch==x->view_epoch&&v->teardown)incident(3,stage,"copied-command-reaches-observed-retired-view",c,actual_view,descriptor);
+    if(v&&x->view_known&&(v->created||v->associated)&&v->epoch==x->view_epoch&&v->teardown)incident(3,stage,x->teardown_at_bind==v->teardown?"binding-after-teardown-with-unresolved-incarnation":"copied-command-reaches-observed-retired-view",c,actual_view,descriptor);
     if(v&&x->view_known&&(v->created||v->publication_interval)&&v->epoch!=x->view_epoch&&(actual_view?actual_view:x->view)==x->view)incident(4,stage,v->created?"copied-command-reaches-recreated-view-address":"copied-command-crosses-observed-republication-interval",c,actual_view,descriptor);
 }
 static void read_event(MtHookCtx *ctx,unsigned which){
@@ -274,12 +351,12 @@ static void read_event(MtHookCtx *ctx,unsigned which){
 static void view_event(MtHookCtx *ctx,unsigned kind){
     uint64_t a=host->reg_get(ctx,kind==0?22:kind==1?27:kind==2?3:0),sp=host->reg_get(ctx,MT_REG_SP);
     uint64_t descriptor=0,backing=0;char name[65]={0};
-    if(kind==5){a=host->reg_get(ctx,19);if(!lock())return;View *v=view_at(a,false);
+    if(kind==5){a=host->reg_get(ctx,19);if(!view_lock(kind,a))return;View *v=view_at(a,false);
         if(finalizing.view==a&&finalizing.sp>=0x20&&sp==finalizing.sp-0x20&&v&&v->epoch==finalizing.epoch){v->returned=event(65,a,v->epoch,v->teardown,0)->seq;}else ++unsupported;
         finalizing.view=0;unlock();return;
     }
     if(kind==0||kind==1){if(ptr(a)!=base+0x3401ca8)return;descriptor=ptr(a+0x38);backing=ptr(a+0x40);}
-    if(!a||!lock())return;View *v=view_at(a,false);if(!v)v=candidate_at(a,kind<=1);View previous=v?*v:(View){0};View recorded={0};bool emit=false;
+    if(!a||!view_lock(kind,a))return;View *v=view_at(a,false);if(!v)v=candidate_at(a,kind<=1);View previous=v?*v:(View){0};View recorded={0};bool emit=false;
     if(v){
         if(kind==0){*v=(View){.address=a,.epoch=++identity_seq,.created=true,.tracked=previous.tracked,.descriptor=descriptor,.backing=backing,.loss_at_create=atomic_load(&loss)};memcpy(v->name,name,sizeof name);++view_creations;}
         else if(kind==1){
@@ -411,7 +488,7 @@ static int observe(MtHookCtx *ctx,void *user){
     return MT_CONTINUE;
 }
 
-void combined_dump(const char *reason){uint64_t stats[28],routing[8],view_stats[7];Event ev[24];unsigned n=0;
+void combined_dump(const char *reason){print_wait_stats(reason);LifecycleMisses misses=lifecycle_misses();print_lifecycle_misses(reason,&misses);uint64_t stats[28],routing[8],view_stats[7];Event ev[24];unsigned n=0;
     __typeof__(last_reads[0]) rr[16];
     if(!lock())return;uint64_t values[]={binds,copies,copy_unknown,copy_evicted,reads,completed_reads,read_unknown,consume_count,consume_unpaired,reset_unpaired,reset_overlaps,view_creations,view_pubs,view_deaths,delete_returns,slot_evicted,view_overflow,owner_overflow,packet_evicted,node_evicted,scan_truncated,unsupported,command_high,packet_high,node_high,events_wrapped,sequence,coverage_epoch};memcpy(stats,values,sizeof stats);memcpy(rr,last_reads,sizeof rr);
     uint64_t routes[]={route_packets[0],route_packets[1],route_packets[2],stage_publications,node_links,reader_leases,node_dispatches,source_unknown};memcpy(routing,routes,sizeof routes);
@@ -428,11 +505,15 @@ void combined_dump(const char *reason){uint64_t stats[28],routing[8],view_stats[
 void combined_frame(uint64_t frame){atomic_store(&frame_now,frame);bool on=host->config_bool(self,"extended_log")!=0;
     bool was=atomic_exchange(&enabled,on);if(on!=was&&lock()){++coverage_epoch;for(unsigned i=0;i<NOWNER;++i)if(owners[i].owner){owners[i].consume=0;owners[i].reset_known=false;}for(unsigned i=0;i<NVIEW;++i){views[i].created=false;views[i].associated=false;views[i].publication_interval=false;}memset(candidates,0,sizeof candidates);event(90,on,coverage_epoch,0,0);unlock();}
     if(on&&lock()){uint64_t over=view_overflow,unknown=unknown_view_binds,routes=route_packets[0],sources=source_unknown;unlock();support_observe(SUPPORT_VIEW_LIMIT,over,NVIEW,0);support_observe(SUPPORT_VIEW_UNKNOWN,unknown,0,0);support_observe(SUPPORT_ROUTE_UNKNOWN,routes,0,0);support_observe(SUPPORT_SOURCE_UNKNOWN,sources,0,0);}
-    flush_incidents();if(atomic_exchange(&notify_pending,false)&&!notification_sent){notification_sent=true;if(MT_HOST_HAS(host,notify)&&host->notify)host->notify(self,"Minimap diagnostics recorded a lifetime/order warning. Please send John the current game log before restarting.",12.0);}
+    flush_incidents();if(atomic_exchange(&notify_pending,false)&&!notification_sent){notification_sent=true;if(MT_HOST_HAS(host,notify)&&host->notify)host->notify(self,"Minimap diagnostics recorded an incident. Please send John the current game log before restarting.",12.0);}
     if(on&&frame%600==0)combined_dump("periodic");
 }
-int combined_init(const MtHost *h,MtMod *m,uint64_t b){host=h;self=m;base=b;session=thread_id()^(uint64_t)(uintptr_t)&owners;
+int combined_init(const MtHost *h,MtMod *m,uint64_t b){
+#ifdef _WIN32
+    if(!QueryPerformanceFrequency(&wait_clock_frequency))wait_clock_frequency.QuadPart=0;
+#endif
+    host=h;self=m;base=b;session=thread_id()^(uint64_t)(uintptr_t)&owners;
     atomic_store(&enabled,host->config_bool(self,"extended_log")!=0);
     for(unsigned i=0;i<sizeof combined_hook_names/sizeof *combined_hook_names;++i){int r=host->hook(self,combined_hook_names[i],observe,(void *)(uintptr_t)i);if(r!=MT_OK)return r;}
-    host->log(self,MT_LOG_INFO,"CombinedAudit ready: bounded reset/canvas/view/copy evidence; extended troubleshooting enables recording; incomplete identities remain unknown; no new rejection rules.");return MT_OK;
+    host->log(self,MT_LOG_INFO,"CombinedAudit ready: 100us contention budget, same-thread fallback, scheduling perturbation; bounded reset/canvas/view/copy evidence; extended troubleshooting enables recording; incomplete identities remain unknown; no new rejection rules.");return MT_OK;
 }

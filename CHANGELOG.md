@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.4
+
+- Improve troubleshooting reliability by briefly waiting for the diagnostic recorder instead of immediately dropping observations when it is busy.
+- Keep a limited wait budget and fall back safely if the recorder remains busy.
+- Improve texture-incident reports with current binding details and counters for missed lifecycle observations. Uncertain incidents still request the game log.
+- No new minimap settings or changes to texture-cache behavior. Extended troubleshooting remains off by default.
+- The reported crashes are not yet confirmed fixed; this remains a beta for longer testing.
+
 ## 0.2.3
 
 - Increase native map texture-reference capacity and leave canvas cleanup to the game.

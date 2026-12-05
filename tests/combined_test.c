@@ -21,7 +21,7 @@ struct MtHookCtx {uint64_t x[34];};
 #define PACKET (H+0x22000)
 #define STACK (H+0x30000)
 static unsigned char memory[0x40000];
-static unsigned warnings,hook_count,guest_writes,guest_calls,dead_reads;
+static unsigned warnings,hook_count,guest_writes,guest_calls,dead_reads,notifications;
 static bool detailed=true,view_unreadable;
 static char last_warning[2400];
 void support_observe(unsigned r,uint64_t t,uint64_t a,uint64_t b){(void)r;(void)t;(void)a;(void)b;}
@@ -36,6 +36,7 @@ static int mem_read(uint64_t a,void *out,size_t n){
 static void put(uint64_t a,uint64_t v,size_t n){assert(a>=H&&a+n<=H+sizeof memory);memcpy(memory+a-H,&v,n);}
 static uint64_t reg(MtHookCtx *c,int r){return c->x[r];}
 static void log_message(MtMod *m,int level,const char *s){(void)m;if(level==MT_LOG_WARN){++warnings;snprintf(last_warning,sizeof last_warning,"%s",s);}}
+static int notify_player(MtMod *m,const char *text,double seconds){(void)m;assert(strstr(text,"Please send John")&&seconds>0);++notifications;return MT_OK;}
 static int cfg(MtMod *m,const char *key){(void)m;(void)key;return detailed;}
 static int hook(MtMod *m,const char *name,MtHookFn f,void *u){(void)m;(void)name;(void)f;(void)u;++hook_count;return MT_OK;}
 static int mem_write(uint64_t a,const void *v,size_t n){(void)a;(void)v;(void)n;++guest_writes;return MT_ERR_STATE;}
@@ -50,8 +51,9 @@ static void prepare(void){
     memset(memory,0,sizeof memory);memset(owners,0,sizeof owners);memset(slots,0,sizeof slots);memset(views,0,sizeof views);memset(candidates,0,sizeof candidates);map_view_count=map_promotions=map_associations=candidate_evictions=unknown_view_binds=0;memset(commands,0,sizeof commands);memset(packets,0,sizeof packets);memset(nodes,0,sizeof nodes);memset(bundles,0,sizeof bundles);memset(batches,0,sizeof batches);memset(history,0,sizeof history);memset(incidents,0,sizeof incidents);memset(source_clears,0,sizeof source_clears);
     resetting.valid=false;deleting.owner=0;last_bind.valid=false;copy_depth=0;clear_count=0;reader.id=writer.id=0;cpu.valid=reading.valid=dispatch.valid=staging.valid=transferring.valid=false;parent_batch=0;helper_depth=0;
     sequence=identity_seq=0;active_commands=0;coverage_epoch=1;atomic_flag_clear(&guard);atomic_store(&enabled,true);atomic_store(&flush_pending,false);atomic_store(&notify_pending,false);atomic_store(&loss,0);
-    warnings=hook_count=guest_writes=guest_calls=dead_reads=0;view_unreadable=false;detailed=true;
-    fake=(MtHost){.size=sizeof fake,.api_version=6,.mem_read=mem_read,.mem_write=mem_write,.reg_get=reg,.call_guest=guest,.log=log_message,.config_bool=cfg,.hook=hook};
+    for(unsigned k=0;k<6;++k){atomic_store(&view_lock_misses[k],0);atomic_store(&last_missed_view[k],0);}
+    warnings=hook_count=guest_writes=guest_calls=dead_reads=notifications=0;notification_sent=false;atomic_store(&provenance_dumped,false);view_unreadable=false;detailed=true;
+    fake=(MtHost){.size=sizeof fake,.api_version=6,.mem_read=mem_read,.mem_write=mem_write,.reg_get=reg,.call_guest=guest,.log=log_message,.config_bool=cfg,.hook=hook,.notify=notify_player};
     assert(combined_init(&fake,NULL,BASE)==MT_OK&&hook_count==sizeof combined_hook_names/sizeof *combined_hook_names);
     put(O+0x2ca8,W,8);put(O+0x2cb8,1024,8);put(O+0xb8,BACKEND,8);put(BACKEND+8,CONTEXT,8);put(CONTEXT+0x418,W,8);put(REQ+8,0x12345678,8);
     put(W,2,4);put(W+8,V,8);put(W+16,H+0x110,8);put(V,BASE+0x3401ca8,8);put(V+0x38,DESC,8);put(V+0x10,H+0x20a00,8);memcpy(memory+0x20a00,"map/icon",9);
@@ -162,7 +164,70 @@ static void publication_boundaries(void){
     read_packet(fresh,DESC);assert(incidents[3][2].present); /* new interval can itself retire */
     puts("BOUNDARIES PASS: repeated live publication; oldest command across three intervals; teardown of newly published interval.");
 }
+
+static void missed_lifecycle_reproduction(void){
+    prepare();const uint64_t fresh=PACKET+0x1000,new_descriptor=DESC+0x100;
+    uint64_t old_epoch=view_at(V,false)->epoch;
+    MtHookCtx c={0};c.x[0]=V;invoke(CA_VIEW_DESTROY,&c);
+    uint64_t death=view_at(V,false)->teardown;
+    put(V+0x38,new_descriptor,8);put(V+0x10,H+0x20c00,8);memcpy(memory+0x20c00,"map/new-icon",13);
+    atomic_flag_test_and_set(&guard);
+    view_create(); /* constructor AND publication both lose the recorder lock */
+    atomic_flag_clear(&guard);assert(atomic_load(&loss)==2);
+    put(REQ+8,0x87654321,8);produce_to(fresh);
+    assert(view_at(V,false)->epoch==old_epoch&&view_at(V,false)->teardown==death);
+    assert(command_at(fresh+0x30)->expected.descriptor==DESC); /* stale expected metadata */
+    read_packet(fresh,new_descriptor);
+    assert(incidents[3][2].present&&!incidents[3][2].observation_chain_complete);
+    assert(incidents[3][2].actual_descriptor==new_descriptor);
+    assert(!strcmp(incidents[3][2].name,"map/icon"));
+    assert(!strcmp(incidents[3][2].reason,"binding-after-teardown-with-unresolved-incarnation"));
+    assert(incidents[3][2].expected.bind_descriptor==new_descriptor);
+    assert(incidents[3][2].expected.teardown_at_bind==death);
+    assert(incidents[3][2].expected.bind_descriptor_observed);
+    assert(incidents[3][2].lifecycle_misses.count[0]==1&&incidents[3][2].lifecycle_misses.count[1]==1);
+    assert(incidents[3][2].lifecycle_misses.last_view[0]==V&&incidents[3][2].lifecycle_misses.last_view[1]==V);
+    assert(atomic_load(&notify_pending)); /* uncertainty still automatically requests a log */
+    combined_frame(1);assert(notifications==1);
+    combined_frame(2);assert(notifications==1); /* preserve notification coalescing */
+    atomic_fetch_add(&view_lock_misses[0],1);
+    assert(incidents[3][2].lifecycle_misses.count[0]==1); /* incident telemetry is immutable */
+
+    puts("MISSED LIFECYCLE REPRODUCED: two dropped hooks preserve a stale epoch, descriptor and name for a fresh valid command.");
+    /* A real rebind to the same retired object has no contradictory new descriptor.
+       It must remain reported, never silently accepted based on readable memory. */
+    prepare();c=(MtHookCtx){0};c.x[0]=V;invoke(CA_VIEW_DESTROY,&c);
+    produce_to(fresh);read_packet(fresh,DESC);assert(incidents[3][2].present);
+    assert(incidents[3][2].expected.bind_descriptor==DESC);
+    assert(!strcmp(incidents[3][2].reason,"binding-after-teardown-with-unresolved-incarnation"));
+
+    /* An already copied command read after teardown retains the strict temporal case. */
+    prepare();c=(MtHookCtx){0};c.x[0]=V;invoke(CA_VIEW_DESTROY,&c);read_all();
+    assert(!strcmp(incidents[3][2].reason,"copied-command-reaches-observed-retired-view"));
+    puts("CONTROLS PASS: actual retired-object rebind is still reported; pre-teardown copy keeps the temporal teardown classification.");
+}
+
+static void lifecycle_miss_telemetry(void){
+    prepare();MtHookCtx c={0};c.x[0]=V;c.x[3]=V;c.x[19]=V;c.x[22]=V;c.x[27]=V;
+    const unsigned sites[]={CA_VIEW_CREATE,CA_VIEW_PUBLISH,CA_VIEW_RETIRE,CA_VIEW_DESTROY,CA_VIEW_FINALIZE_ENTER,CA_VIEW_FINALIZE_RETURN};
+    uint64_t epoch=view_at(V,false)->epoch;
+    atomic_flag_test_and_set(&guard);
+    for(unsigned k=0;k<6;++k)invoke(sites[k],&c);
+    atomic_flag_clear(&guard);
+    assert(atomic_load(&loss)==6&&view_at(V,false)->epoch==epoch&&!view_at(V,false)->teardown);
+    LifecycleMisses m=lifecycle_misses();for(unsigned k=0;k<6;++k)assert(m.count[k]==1&&m.last_view[k]==V);
+    /* A generic recorder loss must not be attributed to a lifecycle hook. */
+    atomic_flag_test_and_set(&guard);MtHookCtx read=read_context();read_event(&read,0);atomic_flag_clear(&guard);
+    assert(atomic_load(&loss)==7);for(unsigned k=0;k<6;++k)assert(atomic_load(&view_lock_misses[k])==1);
+    /* A failed bind snapshot remains unavailable, rather than a synthetic zero descriptor. */
+    prepare();view_unreadable=true;begin_consume();c=(MtHookCtx){0};c.x[20]=O;c.x[1]=W;c.x[19]=REQ;combined_bind(&c,true);
+    assert(last_bind.valid&&!last_bind.id.bind_descriptor_observed);view_unreadable=false;
+    puts("Lifecycle loss telemetry: all six hooks, separate generic losses, immutable incident snapshots and unavailable bind metadata: PASS");
+}
+
 int main(void){
+    lifecycle_miss_telemetry();
+    missed_lifecycle_reproduction();
     publication_reproduction();
     publication_boundaries();
     prepare();read_all();assert(!warnings&&!incidents[0][0].present&&!incidents[3][0].present);
