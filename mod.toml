@@ -1,6 +1,6 @@
 id = "minimap"
 name = "Minimap"
-version = "0.2.2"
+version = "0.2.3"
 authors = ["John"]
 description = "Outdoor minimap with player-follow zoom, adjustable size and corner placement. No network access."
 license = "MIT"
@@ -344,3 +344,351 @@ name = "guard_draw"
 target = "main+0x1f65834"
 word = 0x71001d1f
 kind = "take_over"
+
+[[hooks."2.0.1"]]
+name = "canvas_constructed"
+target = "main+0x1031d18"
+word = 0xb5029336
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "canvas_registry"
+target = "main+0xeaf4a4"
+word = 0xaa1303e0
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "canvas_close_entry"
+target = "main+0xeaeea0"
+word = 0xd503237f
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "canvas_unlink_begin"
+target = "main+0xeaefa4"
+word = 0x94625bff
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "canvas_unlink_end"
+target = "main+0xeaefa8"
+word = 0xaa1403e0
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "canvas_close_end"
+target = "main+0xeaefbc"
+word = 0xa9424ff4
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "canvas_remove_dispatch"
+target = "main+0x1039d5c"
+word = 0xd63f0100
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "canvas_delete_tail"
+target = "main+0xebe734"
+word = 0x14098cf9
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "canvas_native_phase"
+target = "main+0xbfc1a8"
+word = 0xf94002e0
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "canvas_close_request"
+target = "main+0xe74780"
+word = 0xb9409008
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "ord_widget_9f"
+target = "main+0xfe7960"
+word = 0xd503237f
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "ord_widget_9d"
+target = "main+0xfe8a08"
+word = 0xd503237f
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "ord_widget_c6"
+target = "main+0xf894c0"
+word = 0xd503237f
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "ord_worker_start"
+target = "main+0xbfc210"
+word = 0x97d50c65
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "ord_worker_join"
+target = "main+0xbfc274"
+word = 0xaa1303e0
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "ord_direct_reset_after"
+target = "main+0xebef20"
+word = 0xd65f03c0
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "ord_close_reset_after"
+target = "main+0xebe79c"
+word = 0xf9400bf3
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "nc_allocate"
+target = "main+0x1121ee8"
+word = 0x8b214c08
+kind = "take_over"
+
+[[hooks."2.0.1"]]
+name = "nc_header"
+target = "main+0xebdf14"
+word = 0xa9007e60
+kind = "take_over"
+
+[[hooks."2.0.1"]]
+name = "nc_constructed"
+target = "main+0xebda7c"
+word = 0x52872b08
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "nc_consume_entry"
+target = "main+0xebe9e0"
+word = 0xd503237f
+kind = "take_over"
+
+[[hooks."2.0.1"]]
+name = "cl_consume_return"
+target = "main+0x103c3ec"
+word = 0x9101c2f7
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "cl_slot_store"
+target = "main+0xebeb24"
+word = 0xf9565a88
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "cl_helper"
+target = "main+0xa70ad8"
+word = 0x51000429
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "cl_helper_return"
+target = "main+0xa70b58"
+word = 0xf94013f3
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "cl_delete_return"
+target = "main+0x1039d60"
+word = 0xa941a289
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "cl_view_create"
+target = "main+0x1fa69f8"
+word = 0xaa1603e0
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "cl_view_publish"
+target = "main+0xce8f10"
+word = 0x79008128
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "cl_view_retire"
+target = "main+0xce8c5c"
+word = 0x9461f459
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "cl_view_destroy"
+target = "main+0x1fa6bdc"
+word = 0xd503237f
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "cl_view_finalize_enter"
+target = "main+0x1fa6a88"
+word = 0xd503237f
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "cl_view_finalize_return"
+target = "main+0x1fa6aa8"
+word = 0xf9402660
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "cl_copy_enter"
+target = "main+0x1f65180"
+word = 0xd503237f
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "cl_copy_done"
+target = "main+0x1f652ec"
+word = 0xa9444ff4
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "cl_source_clear"
+target = "main+0x1f64748"
+word = 0xa94d4ff4
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "cl_read_pre"
+target = "main+0x1f569fc"
+word = 0xf9400848
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "cl_read_after"
+target = "main+0x1f56a00"
+word = 0xeb00011f
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "cl_view_load_pre"
+target = "main+0x1f56a48"
+word = 0xf9400448
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "cl_view_load_after"
+target = "main+0x1f56a4c"
+word = 0xf9401d08
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "cl_desc_after"
+target = "main+0x1f56a50"
+word = 0x52800020
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "cl_cpu_enter"
+target = "main+0x1f655a0"
+word = 0xd503237f
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "cl_cpu_done"
+target = "main+0x1f661e8"
+word = 0x6d4b23e9
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "cl_writer"
+target = "main+0x1f9b1c4"
+word = 0xa9414ff4
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "cl_writer_end"
+target = "main+0x1f9b138"
+word = 0xf941d668
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "cl_detach_pre"
+target = "main+0x1f9bb0c"
+word = 0x394eb408
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "cl_detach_after"
+target = "main+0x1f9bba8"
+word = 0xf940f278
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "cl_reader"
+target = "main+0x1f9b2c4"
+word = 0xaa1403e0
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "cl_reader_end"
+target = "main+0x1f9b304"
+word = 0xf901e67f
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "cl_node_draw"
+target = "main+0x1fb5b24"
+word = 0x97febe9f
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "cl_node_done"
+target = "main+0x1fb5b28"
+word = 0xf9400748
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "cl_batch_begin"
+target = "main+0x22216b4"
+word = 0x6b0b037f
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "cl_submit"
+target = "main+0x1f64308"
+word = 0xd63f0100
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "cl_submit_done"
+target = "main+0x1f6430c"
+word = 0x72001c1f
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "cl_transfer"
+target = "main+0x222191c"
+word = 0x540000c9
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "cl_batch_end"
+target = "main+0x2221810"
+word = 0x910003bf
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "cl_link"
+target = "main+0x1f9d014"
+word = 0x79419668
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "pokemon_layer_compare"
+target = "main+0x1045828"
+word = 0x6b20011f
+kind = "take_over"
+
+[[hooks."2.0.1"]]
+name = "cl_geometry_alt"
+target = "main+0x1f67aa0"
+word = 0xf9420268
+kind = "observe"

@@ -7,7 +7,10 @@
  * are read-only; native lifecycle functions manage the captured canvas.
  */
 #include "overlay.h"
+#include "canvas.h"
+#include "levels.h"
 #include "triage.h"
+#include "support.h"
 #include <stdatomic.h>
 #include <string.h>
 #include <math.h>
@@ -35,6 +38,7 @@ typedef struct DrawOrder {
     uint64_t widget, reference, layout;
     uint32_t saved, applied;
     bool owned;
+    CanvasSelection marker;
 } DrawOrder;
 typedef struct TitleMessage {
     uint64_t owner, vector, entry, args, count, capacity, header[2];
@@ -56,9 +60,8 @@ static struct {
 
     uint64_t queue_owner, queue_layout;
     Request requests[1024];
-    uint64_t leased_owner, leased_reference, canvas_errors;
-    uint64_t last_canvas_attempt;
-    bool canvas_owned;
+    CanvasSelection canvas;
+    bool requested, startup_refresh;
     bool availability_known, outdoors;
     uint64_t availability_errors, startup_last;
     bool scale_owned;
@@ -171,58 +174,42 @@ static bool canvas_identity(uint64_t owner, uint64_t reference) {
     return owner && reference && ptr(owner + 0x38) == reference && rd(reference, &id, 2) && id == 3;
 }
 
-static void canvas_lifecycle(void) {
-    if (!enter()) return;
-    /* Never extend the native three-client mask: ebe8e0 cannot advance past
-       an unsupported bit. Open an otherwise idle canvas directly instead. */
-    uint64_t owner = 0, reference = 0, function = 0;
-    bool opening = false;
-    bool want = state.active && state.ready && state.queue_owner;
-    if (state.canvas_owned) {
-        uint8_t clients = 0;
-        if (!canvas_identity(state.leased_owner, state.leased_reference) ||
-            !rd(state.leased_owner + 0xc8, &clients, 1) || clients) {
-            /* Native clients own their lifecycle. Do not close their canvas. */
-            state.canvas_owned = false;
-        } else if (!want || state.queue_owner != state.leased_owner) {
-            owner = state.leased_owner; reference = state.leased_reference;
-            function = state.base + 0xe74780;
-            state.canvas_owned = false;
-        }
-    }
-    if (!function && want) {
-        owner = state.queue_owner; reference = ptr(owner + 0x38);
-        uint8_t clients = 0; uint32_t phase = 0;
-        if (canvas_identity(owner, reference) && rd(owner + 0xc8, &clients, 1) &&
-            rd(owner + 0x90, &phase, 4)) {
-            if (!clients && !phase &&
-                     (!state.last_canvas_attempt || state.frame - state.last_canvas_attempt >= 30)) {
-                function = state.base + 0xe75028; opening = true;
-                state.last_canvas_attempt = state.frame;
-            }
-        }
-    }
-    const MtHost *host = state.host;
-    leave();
-    if (!function) return;
-    /* Recheck immediately before dispatch; no direct client-mask writes. */
-    uint8_t clients = 0;
-    if (!canvas_identity(owner, reference) || !rd(owner + 0xc8, &clients, 1) || clients) return;
-    MtCall args = {0}; args.x[0] = owner; args.x[1] = opening ? 0 : 1;
-    int result = host->call_guest(function, &args);
-    if (enter()) {
-        if (result != MT_OK) ++state.canvas_errors;
-        else if (opening) {
+static void terrain_lifecycle(void);
+static void title_lifecycle(void);
+static void order_lifecycle(void);
 
-            state.canvas_owned = true; state.leased_owner = owner; state.leased_reference = reference;
-        } else {   }
-        leave();
+void overlay_canvas_phase(void) {
+    if (!enter()) return;
+    bool wanted = state.requested && state.ready && context_ready();
+    uint32_t phase = UINT32_MAX;
+    bool may_open = wanted && rd(state.widget + 0xa4, &phase, sizeof phase) && phase == 0;
+    uint64_t widget = state.widget, layout = state.layout, frame = state.frame;
+    leave();
+    CanvasSelection selected = canvas_update(widget, wanted, may_open, frame);
+    if (!enter()) return;
+    bool admitted = false;
+    if (state.widget == widget && state.layout == layout && state.frame == frame) {
+        if (selected.owner) state.canvas = selected;
+        admitted = !state.active && state.requested && state.ready && selected.owner;
+        state.active = state.requested && state.ready && selected.owner;
+        if (!state.active) restore();
+        if (state.active && state.startup_refresh && context_ready()) {
+            uint8_t dirty = 0, pending = 0;
+            uint64_t record = state.renderer + RECORD;
+            if (rd(record + 0x20, &dirty, 1) && dirty &&
+                rd(record + 0x21, &pending, 1) && !pending)
+                wr8(record + 0x21, 1);
+            state.startup_refresh = false;
+        }
+    }
+    leave();
+    if (admitted) {
+        terrain_lifecycle();
+        title_lifecycle();
+        order_lifecycle();
     }
 }
 
-/* The frame/terrain widget and the separate marker canvas must both precede
-   normal HUD hints (native priority 11). Use the native setter: it propagates
-   dependent widgets and invalidates the engine's sorted drawing list. */
 static uint64_t widget_layout(uint64_t widget) {
     uint64_t reference = widget ? ptr(widget + 0x38) : 0;
     uint64_t placeable = reference ? ptr(reference + 0x10) : 0;
@@ -231,7 +218,8 @@ static uint64_t widget_layout(uint64_t widget) {
 }
 static bool order_identity(const DrawOrder *order, unsigned index) {
     uint16_t id = 0;
-    return order->widget && order->reference && order->layout &&
+    return (!index || canvas_same(order->marker)) &&
+        order->widget && order->reference && order->layout &&
         ptr(order->widget + 0x38) == order->reference &&
         rd(order->reference, &id, sizeof id) && id == (index ? 3 : 118) &&
         widget_layout(order->widget) == order->layout;
@@ -241,16 +229,17 @@ static void order_lifecycle(void) {
         if (!enter()) return;
         DrawOrder *order = &state.draw_order[index];
         uint32_t phase = 0, current = 0;
-        uint64_t widget = index ? state.queue_owner : state.widget;
-        uint64_t layout = index ? state.queue_layout : state.layout;
+        uint64_t widget = index ? state.canvas.owner : state.widget;
+        uint64_t layout = index && canvas_same(state.canvas) ? widget_layout(widget) :
+                          index ? 0 : state.layout;
         bool want = state.active && state.ready && context_ready() &&
             rd(state.widget + 0xa4, &phase, sizeof phase) && phase == 0;
         if (index) {
             uint8_t clients = 0;
             /* This canvas can have native clients. Lower it only while our
                idle-canvas lease owns it; otherwise retain native ordering. */
-            want = want && state.canvas_owned && state.leased_owner == widget &&
-                canvas_identity(widget, state.leased_reference) &&
+            want = want && canvas_current(state.canvas) &&
+                canvas_identity(widget, state.canvas.reference) &&
                 rd(widget + 0xc8, &clients, sizeof clients) && !clients;
         }
         uint32_t desired = index ? 10 : 9;
@@ -261,8 +250,9 @@ static void order_lifecycle(void) {
                 /* A temporarily missing link is not evidence that the object
                    was replaced. Keep its saved value until identity returns;
                    discard only after observing a different live identity. */
-                uint64_t reference = ptr(order->widget + 0x38);
-                uint64_t live = widget_layout(order->widget);
+                bool safe = !index || canvas_same(order->marker);
+                uint64_t reference = safe ? ptr(order->widget + 0x38) : 0;
+                uint64_t live = safe ? widget_layout(order->widget) : 0;
                 if ((want && widget && widget != order->widget) ||
                     (reference && reference != order->reference) || (live && live != order->layout))
                     memset(order, 0, sizeof *order);
@@ -277,7 +267,7 @@ static void order_lifecycle(void) {
         }
         if (!dispatch && !order->owned && want) {
             target = (DrawOrder){.widget = widget, .reference = widget ? ptr(widget + 0x38) : 0,
-                .layout = layout, .applied = desired};
+                .layout = layout, .applied = desired, .marker = state.canvas};
             if (order_identity(&target, index) && rd(widget + 0x98, &target.saved, sizeof target.saved) &&
                 target.saved != desired) { dispatch = true; applying = true; }
         }
@@ -546,7 +536,7 @@ void overlay_init(const MtHost *host, MtMod *mod, uint64_t main_base) {
 void overlay_bind(uint64_t widget, uint64_t layout, uint64_t texture, uint64_t record) {
     if (!enter()) return;
     restore();
-    state.valid = false; state.ready = false; state.count = 0; state.anim = 0;
+    state.valid = false; state.ready = false; state.active = false; state.startup_refresh = false; state.count = 0; state.anim = 0;
     state.queue_owner = 0; state.queue_layout = 0; state.terrain_bound = false;
     state.zoom_valid = false;
     atomic_store_explicit(&attachment_root, 0, memory_order_release);
@@ -610,7 +600,7 @@ static void check_availability(void) {
 
 static void startup_capture(void) {
     if (!enter()) return;
-    if (!state.active || state.valid || state.frame - state.startup_last < 30) { leave(); return; }
+    if (!state.requested || state.valid || state.frame - state.startup_last < 30) { leave(); return; }
     state.startup_last = state.frame;
     uint64_t manager = ptr(state.base + OWNER), vector[2], instances[2];
     if (!manager || !rd(manager + 0x18, vector, sizeof vector) || vector[1] <= 118 || vector[1] > 4096) { leave(); return; }
@@ -630,12 +620,8 @@ static void startup_capture(void) {
     if (!enter()) return;
     if (state.valid && state.ready) {
 
-        /* First render must run even though native menu state1 was never
-           entered. Only request existing work; leave the dirty byte alone. */
-        uint8_t dirty = 0, requested = 0;
-        if (rd(renderer + RECORD + 0x20, &dirty, 1) && dirty &&
-            rd(renderer + RECORD + 0x21, &requested, 1) && !requested)
-            wr8(renderer + RECORD + 0x21, 1);
+        /* Request existing work after the scheduler verifies the owner. */
+        state.startup_refresh = true;
     }
     leave();
 }
@@ -729,13 +715,11 @@ void overlay_frame(uint64_t frame) {
         state.host->log(state.mod, MT_LOG_INFO, state.hidden ? "Minimap off for this session." : "Minimap on for this session.");
     }
     state.toggle_down = down;
-    state.active = configured && !state.hidden && (state.availability_known && state.outdoors);
-    if (!state.active) restore();
+    state.requested = configured && !state.hidden && state.availability_known && state.outdoors;
     state.ready = context_ready();
-    if (state.valid && !state.ready) {
-        /* A new area, save, or renderer needs a new bind event. */
-        restore(); state.valid = false;
-    }
+    state.active = state.requested && state.ready && canvas_current(state.canvas);
+    if (!state.active) restore();
+    if (state.valid && !state.ready) state.valid = false;
     if (triage_enabled()) {
         uint32_t diagnostic_phase=UINT32_MAX;rd(state.widget+0xa4,&diagnostic_phase,4);
         triage_view(state.zoom_enabled,state.zoom_valid,state.active,diagnostic_phase);
@@ -748,7 +732,6 @@ void overlay_frame(uint64_t frame) {
     }
     leave();
     startup_capture();
-    canvas_lifecycle();
     terrain_lifecycle();
     title_lifecycle();
     order_lifecycle();
@@ -811,13 +794,19 @@ static void request_scale_metadata(Request *request, uint64_t description, uint6
 }
 
 void overlay_enqueue(uint64_t owner, uint64_t description, uint64_t destination, uint64_t caller, const float *anchor) {
-    if (!enter()) return;
+    bool map_call = caller >= state.base + 0xf63580 && caller < state.base + 0xf67014;
+    if (!enter()) {
+        if (injecting && map_call) canvas_request_unknown();
+        return;
+    }
+    if (injecting && map_call) canvas_request(true, !state.active || !state.valid || !state.ready);
     /* Any new accepted enqueue into the same slot invalidates its old origin. */
     Request *previous = &state.requests[(destination >> 4) & 1023];
     if (previous->address == destination) memset(previous, 0, sizeof *previous);
     /* Attribute map-origin requests before copying; correction happens only
        on the matched destination record at consumption, never caller temporaries. */
-    if (state.valid && caller >= state.base + 0xf63580 && caller < state.base + 0xf67014) {
+    if (state.valid && map_call) {
+
         Request request = {.address = destination, .frame = state.frame};
         if (rd(description, request.first, sizeof request.first) && rd(description + 0x6c, &request.flags, 1)) {
             state.queue_owner = owner;
@@ -901,15 +890,17 @@ void overlay_update(uint64_t widget) {
 
     restore();
     state.ready = context_ready();
-    if (!state.ready) { state.valid = false; leave(); return; }
+    if (!state.ready) { state.active = false; state.valid = false; leave(); return; }
     rd(state.anim + P_ALPHA, &state.natural_alpha, 1);
     if (!rd(widget + 0xa4, &state.widget_state, 4)) { leave(); return; }
     /* Native states 2/3 already run the complete assembly routine. States
        0/4/5 do not; add its drawing work there without changing the state. */
+    if (state.active && !canvas_current(state.canvas)) state.active = false;
     bool add = state.active &&
                (state.widget_state == 0 || state.widget_state == 4 || state.widget_state == 5);
     if (!add) { leave(); return; }
     prepare_composition();
+    canvas_request(false, false);
     const MtHost *host = state.host;
     uint64_t function = state.base + 0xf63580;
     leave();
@@ -923,14 +914,13 @@ void overlay_update(uint64_t widget) {
         if (result != MT_OK) ++state.composition_errors;
         leave();
     }
-    canvas_lifecycle();
     terrain_lifecycle();
 }
 
 void overlay_composition(uint64_t widget) {
     if (!enter()) return;
     if (state.valid && widget == state.widget) {
-        if (state.active && state.ready) prepare_composition();
+        if (state.active && state.ready && canvas_current(state.canvas)) prepare_composition();
     }
     leave();
 }
@@ -962,14 +952,19 @@ void overlay_status(void) {
         state.active,state.valid,state.ready,corners[state.corner],state.title_id,
         (unsigned long long)state.title_applies,(unsigned long long)state.title_writes,
         (unsigned long long)state.failures,(unsigned long long)state.title_errors,
-        (unsigned long long)state.terrain_errors,(unsigned long long)state.canvas_errors,
+        (unsigned long long)state.terrain_errors,0ull,
         (unsigned long long)state.position_errors,(unsigned long long)state.scale_errors,
         (unsigned long long)state.marker_errors,(unsigned long long)state.availability_errors,
         (unsigned long long)state.composition_errors,(unsigned long long)state.order_errors);
     snprintf(zoom_message,sizeof zoom_message,"Minimap zoom: enabled=%d valid=%d offset=(%.3f,%.3f) uv_writes=%llu errors=%llu",state.zoom_enabled,state.zoom_valid,state.zoom_offset[0],state.zoom_offset[1],(unsigned long long)state.zoom_writes,(unsigned long long)state.zoom_errors);
+    bool requested = state.configured && !state.hidden;
+    bool available = state.availability_known && state.outdoors && state.ready;
+    bool active = state.active;
+    CanvasSelection selected = state.canvas;
     leave();
     state.host->log(state.mod,MT_LOG_INFO,message);
     state.host->log(state.mod,MT_LOG_INFO,zoom_message);
+    canvas_dump(requested, available, active, selected);
 }
 
 /* This hook is reached only after the native actor eligibility gates. Change
@@ -994,10 +989,15 @@ void overlay_pokemon_expand(MtHookCtx *ctx) {
         species>0 && species<=1023 && rd(stack+0xc,&handle,2)) {
         uint64_t vector=ptr(manager+0x2b8);
         if (vector && vector<=UINT64_MAX-index*2 &&
-            rd(vector+index*2,&live_handle,2) && handle==live_handle && !(flags&1)) {
-            int result=host->reg_set(ctx,28,(uint32_t)flags|1u);
-            triage_expand(result==MT_OK);
-            if (result!=MT_OK) ++state.marker_errors;
+            rd(vector+index*2,&live_handle,2) && handle==live_handle) {
+            bool changed=false;
+            if(!(flags&1)) {
+                int result=host->reg_set(ctx,28,(uint32_t)flags|1u);
+                changed=result==MT_OK;
+                triage_expand(changed);
+                if (result!=MT_OK) ++state.marker_errors;
+            }
+            levels_actor(ctx,widget,handle,(flags&1)||changed);
         }
     }
     leave();
@@ -1009,4 +1009,21 @@ bool overlay_guard_allowed(uint64_t owner) {
     bool allowed=state.active&&state.valid&&state.ready&&state.queue_owner==owner&&
         rd(state.widget+0xa4,&phase,4)&&phase==0;
     leave();return allowed;
+}
+
+bool overlay_pokemon_levels_allowed(uint64_t widget){
+    if(!enter())return false;uint32_t phase=UINT32_MAX;
+    bool allowed=state.active&&state.valid&&state.ready&&state.widget==widget&&
+        state.host->config_bool(state.mod,"pokemon_markers")&&rd(widget+0xa4,&phase,4)&&phase==0;
+    leave();return allowed;
+}
+void overlay_health(void){
+    if(!enter())return;
+    uint64_t totals[]={state.failures,state.title_errors,state.terrain_errors,state.position_errors,
+        state.scale_errors,state.marker_errors,state.availability_errors,state.composition_errors,
+        state.order_errors,state.zoom_errors};
+    bool wanted=state.requested&&state.ready;uint64_t frame=state.frame,widget=state.widget;
+    leave();
+    for(unsigned i=0;i<sizeof totals/sizeof *totals;++i)support_observe(i,totals[i],widget,0);
+    canvas_health(frame,wanted);
 }

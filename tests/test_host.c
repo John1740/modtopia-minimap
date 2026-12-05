@@ -35,7 +35,7 @@ struct MtHookCtx { uint64_t regs[34]; float vectors[32][4]; };
 static double map_zoom=1.75;
 static const char *zoom_shortcut="F10";
 typedef struct Hook { char name[64]; MtHookFn fn; void *user; } Hook;
-static Hook hooks[64];
+static Hook hooks[97];
 static unsigned nhooks, writes, guest_calls, register_writes, canvas_opens, canvas_closes, terrain_binds, terrain_restores;
 static MtEventFn frame_handler;
 static void *frame_user;
@@ -44,13 +44,16 @@ static char directory[2048];
 static bool key_down_now, collect = true, show_map, toggle_now;
 static unsigned position_writes, status_messages;
 static bool support_status, fail_order, zoom_key, zoom_scenario;
+static const char *refused_hook;
+static char startup_rejection[256];
 static bool extended_log;
 static bool saw_crop_rejection,saw_applied,saw_bad_pointer;
-static unsigned trace_reports, notifications, provenance_reports;
+static unsigned trace_reports, notifications, support_notifications, provenance_reports, automatic_status_messages;
+static bool automatic_status_pending;
 static unsigned lineage_virtual, lineage_raw, lineage_chained, lineage_miss;
 static unsigned lifetime_good, lifetime_changed, lifetime_reset;
 static bool saw_lookup_match, saw_resource_actor, saw_resource_fallback;
-static int notify_player(MtMod *m,const char *text,double seconds) { (void)m;assert(seconds>0);assert(text&&*text);++notifications;return MT_OK; }
+static int notify_player(MtMod *m,const char *text,double seconds) { (void)m;assert(seconds>0);assert(text&&*text);if(strstr(text,"recorded an unexpected issue"))++support_notifications;else ++notifications;return MT_OK; }
 static bool pokemon_markers, allow_register_override, fail_register_override;
 static unsigned order_calls;
 static bool transform_scenario;
@@ -63,7 +66,12 @@ static unsigned title_creates, title_applies, title_shows, title_predicates;
 static uint64_t title_namespace_slot;
 static bool native_blocked;
 static bool allow_writes, compose_pass = true, fail_guest;
+static bool fail_open_after_link, decline_open, omit_unlink_end, lifecycle_enqueue;
+static unsigned inactive_assemblies;
+static bool saw_waiting_cleanup, saw_release, saw_inactive_count, saw_open_unconfirmed, saw_positive_enqueue, saw_close_caller;
+
 static void invoke(const char *name, uint64_t x0, uint64_t x21);
+static void invoke_ctx(const char *name, MtHookCtx *ctx);
 static uint64_t frame_now;
 static const uint64_t MAIN = 0x7100000000ull, HEAP = 0x7800000000ull;
 static unsigned char globals[0x60000], heap[0x200000];
@@ -109,6 +117,39 @@ static int reg_write(MtHookCtx *ctx, int reg, uint64_t v) {
 }
 static int vreg_read(MtHookCtx *ctx, int reg, void *out) { assert(reg>=0 && reg<32); memcpy(out,ctx->vectors[reg],16); return MT_OK; }
 static int vreg_write(MtHookCtx *ctx, int reg, const void *v) { (void)ctx; (void)reg; (void)v; ++register_writes; return MT_ERR; }
+static void construct(uint64_t owner) {
+    u64(owner, MAIN + 0x3333078);
+    u32(owner + 0x90, 0);
+    u32(owner + 0xa0, 0);
+    u8(owner + 0xc8, 0);
+    u64(owner + 0x38, owner + 0x5000);
+    u16(owner + 0x5000, 3);
+    MtHookCtx ctx = {0}; ctx.regs[22] = owner;
+    invoke_ctx("canvas_constructed", &ctx);
+}
+static void native_close(uint64_t owner, bool unlink) {
+    const uint64_t manager = HEAP + 0x90000, registry = HEAP + 0x170000;
+    MtHookCtx ctx = {0};
+    ctx.regs[0] = ctx.regs[19] = owner;
+    ctx.regs[21] = manager;
+    ctx.regs[30] = MAIN + 0x103a168;
+    ctx.regs[1] = 1;
+    invoke_ctx("canvas_close_request", &ctx);
+    ctx.regs[30] = MAIN + 0xe7483c;
+    ctx.regs[MT_REG_SP] = HEAP + 0x171000;
+    invoke_ctx("canvas_close_entry", &ctx);
+    invoke_ctx("diag_cache_reset", &ctx);
+    if (unlink) {
+        invoke_ctx("canvas_unlink_begin", &ctx);
+        u64(registry + 8, 0);
+        if (!omit_unlink_end) invoke_ctx("canvas_unlink_end", &ctx);
+    }
+    u32(owner + 0xa0, 0);
+    invoke_ctx("canvas_close_end", &ctx);
+    u32(owner + 0x90, 0);
+    u8(owner + 0xc8, 0);
+}
+static void select_canvas(uint64_t owner) { u64(HEAP + 0x176000, owner); }
 static int call_guest(uint64_t a, MtCall *regs) {
     assert(a != MAIN + 0x1f72540); /* Position must use native propagation, not guest repairs. */
     if (a == MAIN + 0x2e4084) {
@@ -162,25 +203,55 @@ static int call_guest(uint64_t a, MtCall *regs) {
         } else { assert(!regs->x[2]); ++terrain_restores; }
         return MT_OK;
     }
-    if (a == MAIN + 0xe75028 || a == MAIN + 0xe74780) {
-        assert(allow_writes && regs->x[0] == HEAP + 0x160000);
-        if (a == MAIN + 0xe75028) { ++canvas_opens; u32(regs->x[0] + 0x90, 2); regs->x[0] = 1; }
-        else { assert(regs->x[1] == 1); ++canvas_closes; u32(regs->x[0] + 0x90, 0); }
+    if (a == MAIN + 0xa6fd58) {
+        assert(regs->x[0] == HEAP + 0x110030);
+        regs->x[0] = 0;
         return MT_OK;
+    }
+    if (a == MAIN + 0xe74780) {
+        ++canvas_closes;
+        assert(!"The mod must never issue a native close");
+    }
+    if (a == MAIN + 0xe75028) {
+        const uint64_t registry = HEAP + 0x170000;
+        assert(allow_writes);
+        assert(*(uint64_t *)mapped(registry + 8, 8) == 0);
+        uint64_t owner = regs->x[0];
+        ++canvas_opens;
+        if (decline_open) { regs->x[0] = 0; return MT_OK; }
+        u64(HEAP + 0x170100, owner); u64(registry + 8, 1);
+        MtHookCtx ctx = {0}; ctx.regs[20] = owner; ctx.regs[25] = registry;
+        invoke_ctx("canvas_registry", &ctx);
+        u32(owner + 0x90, 2); u32(owner + 0xa0, 12);
+        regs->x[0] = 1;
+        return fail_open_after_link ? MT_ERR_STATE : MT_OK;
     }
     assert(allow_writes && a == MAIN + 0xf63580 && regs->x[0] == HEAP + 0x110000);
     ++guest_calls;
+    if (!show_map || native_blocked) ++inactive_assemblies;
     if (fail_guest) return MT_ERR_STATE;
     uint8_t alpha;
     assert(mem_read(HEAP + 0x118000 + 275, &alpha, 1) == MT_OK && alpha == 255);
     assert(mem_read(HEAP + 0x119000 + 275, &alpha, 1) == MT_OK && alpha == 255);
     invoke("minimap_compose", regs->x[0], 0); /* Exercise re-entry without holding the plugin lock. */
     invoke("minimap_update", regs->x[0], 0); /* Recursive assembly must still be suppressed. */
+    if (lifecycle_enqueue) {
+        uint64_t owner = *(uint64_t *)mapped(HEAP + 0x176000, 8);
+        u64(owner + 0xd0, HEAP + 0x178000);
+        MtHookCtx queue = {0};
+        queue.regs[8] = owner; queue.regs[1] = HEAP + 0x177000;
+        queue.regs[30] = MAIN + 0xf63f20;
+        invoke_ctx("map_enqueue", &queue);
+    }
     return MT_OK;
 }
 static uint64_t reg_get(MtHookCtx *ctx, int reg) { assert(reg >= 0 && reg < 34); return ctx->regs[reg]; }
 static uint64_t module_base(const char *name) { return !strcmp(name, "main") ? MAIN : 0; }
-static void log_line(MtMod *m, int level, const char *line) { (void)m; (void)level; if (!strncmp(line,"Minimap status:",15)) ++status_messages; if(strstr(line,"MinimapTrace v=")){++trace_reports;if(strstr(line,"reason=applied-outside"))saw_crop_rejection=true;if(strstr(line,"reason=applied"))saw_applied=true;}
+static void log_line(MtMod *m, int level, const char *line) { (void)m; (void)level;
+    if (!strncmp(line,"Minimap startup rejected",24))
+        snprintf(startup_rejection, sizeof startup_rejection, "%s", line);
+    if(strstr(line,"MinimapSupport incident"))automatic_status_pending=true;
+    if (!strncmp(line,"Minimap status:",15)){if(automatic_status_pending){++automatic_status_messages;automatic_status_pending=false;}else ++status_messages;} if(strstr(line,"MinimapTrace v=")){++trace_reports;if(strstr(line,"reason=applied-outside"))saw_crop_rejection=true;if(strstr(line,"reason=applied"))saw_applied=true;}
     if(strstr(line,"MinimapTrace suspicious-ui-texture"))saw_bad_pointer=true;
     if(strstr(line,"MarkerTrace resource")&&strstr(line,"actor_valid=1")&&strstr(line,"internal_id=4")&&strstr(line,"icon=123"))saw_resource_actor=true;
     if(strstr(line,"MarkerTrace resource")&&strstr(line,"fallback=1"))saw_resource_fallback=true;
@@ -192,10 +263,20 @@ static void log_line(MtMod *m, int level, const char *line) { (void)m; (void)lev
     if(strstr(line,"LifetimeTrace copies")&&strstr(line,"virtual_hits=2")&&strstr(line,"raw_hits=1")){++lineage_virtual;++lineage_raw;}
     if(strstr(line,"LifetimeTrace lookup")&&strstr(line,"match=1")&&strstr(line,"copy_depth=2"))++lineage_chained;
     if(strstr(line,"LifetimeTrace reset"))++lifetime_reset;
+    if(strstr(line,"CanvasLifecycle")){
+        if(strstr(line,"reason=waiting-for-native-release"))saw_waiting_cleanup=true;
+        if(strstr(line,"native-release-confirmed"))saw_release=true;
+        if(strstr(line,"native-close-request")&&strstr(line,"caller_offset=103a168"))saw_close_caller=true;
+        if(strstr(line,"inactive_overlay_events=0"))saw_inactive_count=true;
+        if(strstr(line,"overlay_enqueue_sites=") && !strstr(line,"overlay_enqueue_sites=0"))
+            saw_positive_enqueue=true;
+        if(strstr(line,"reason=open-unconfirmed"))saw_open_unconfirmed=true;
+    }
     if(strstr(line,"MarkerTrace invalid-ui")){++provenance_reports;if(strstr(line,"lookup_matched=1"))saw_lookup_match=true;}
     puts(line); }
 static int hook(MtMod *m, const char *name, MtHookFn fn, void *user) {
-    (void)m; assert(nhooks < 64);
+    (void)m; assert(nhooks < 97);
+    if (refused_hook && !strcmp(name, refused_hook)) return MT_ERR_UNKNOWN;
     snprintf(hooks[nhooks].name, sizeof hooks[nhooks].name, "%s", name);
     hooks[nhooks].fn = fn; hooks[nhooks].user = user; ++nhooks; return MT_OK;
 }
@@ -248,6 +329,7 @@ static void step(uint64_t number, bool key) {
     frame_now = number; key_down_now = key;
     MtEvent event = {.name = "FrameStart", .frame = number};
     assert(frame_handler(&mod, &event, frame_user) == MT_EVENT_CONTINUE);
+    invoke("canvas_native_phase", 0, 0);
 }
 static void invoke_ctx(const char *name, MtHookCtx *ctx) {
     for (unsigned i = 0; i < nhooks; ++i) if (!strcmp(hooks[i].name, name)) {
@@ -272,6 +354,13 @@ static void prepare_memory(void) {
     const uint64_t widget = HEAP + 0x110000, ref = HEAP + 0x111000, plc = HEAP + 0x112000;
     const uint64_t object = HEAP + 0x113000, layout = HEAP + 0x114000;
     u64(MAIN + 0x35aebf8, manager); u64(MAIN + 0x3561780, owner); u64(owner + 0x1200, render);
+    u64(owner + 0x18, HEAP + 0x172000); u64(owner + 0x20, 4);
+    u64(HEAP + 0x172018, HEAP + 0x174000);
+    u64(HEAP + 0x174000, HEAP + 0x175000); u16(HEAP + 0x174008, 1);
+    u64(HEAP + 0x175000, HEAP + 0x176000); u64(HEAP + 0x175008, 1);
+    u64(owner + 0x10f0, HEAP + 0x170000); u64(HEAP + 0x170000, HEAP + 0x170100);
+    u64(HEAP + 0x170010, 2);
+    construct(HEAP + 0x160000); select_canvas(HEAP + 0x160000);
     u64(MAIN + 0x3561928, HEAP + 0x18f000); u64(HEAP + 0x18f030, HEAP + 0x190000);
     u64(HEAP + 0x190000, HEAP + 0x191000); u64(HEAP + 0x191238, MAIN + 0x2df72c);
     u64(HEAP + 0x94098, HEAP + 0x192000); native_blocked = false;
@@ -316,6 +405,7 @@ static void overlay_scenario(void) {
     put(HEAP + 0x120100, base_name, sizeof base_name); u64(HEAP + 0x119000 + 176, HEAP + 0x120100);
     u16(HEAP + 0x119000 + 272, sizeof base_name - 1);
     step(1, false); invoke("minimap_texture_request", 0, widget);
+    u32(widget + 0xa4, 0); invoke("canvas_native_phase", 0, 0); u32(widget + 0xa4, 1);
     u8(anim_alpha, 0); u8(alpha, 0); step(2, false);
     unsigned guarded_before = writes;
     u64(HEAP + 0x119000 + 176, HEAP + 0x120200);
@@ -387,7 +477,7 @@ static void overlay_scenario(void) {
     /* Queue tracing sees only map callers, does not enable a disabled canvas,
        and counts consumption only for matching, recently queued records. */
     const uint64_t queue = HEAP + 0x160000, desc = HEAP + 0x164000, destination = HEAP + 0x168000;
-    u64(queue + 0xd0, destination); u64(queue + 0xd8, 0); u32(queue + 0x90, 0); u32(queue + 0xa0, 8);
+    u64(queue + 0xd0, destination); u64(queue + 0xd8, 0);
     u64(desc, HEAP + 0x1f0000); u64(desc + 8, 123); u8(desc + 0x6c, 5);
     u64(queue + 0x38, HEAP + 0x16b000); u64(HEAP + 0x16b010, HEAP + 0x16c000);
     u16(HEAP + 0x16b000, 3); u32(queue + 0x98,32);
@@ -402,28 +492,27 @@ static void overlay_scenario(void) {
     invoke_ctx("map_consume", &consume);
     u64(destination, 0); invoke_ctx("map_consume", &consume); /* Reject reused/mismatched record. */
     invoke("pane_draw_00", HEAP + 0x16f000, 0);
-    assert(byte_at(HEAP + 0x16f000 + 275) == 0 && *(uint32_t *)mapped(queue + 0x90, 4) == 0);
+    assert(byte_at(HEAP + 0x16f000 + 275) == 0 && *(uint32_t *)mapped(queue + 0x90, 4) == 2);
     u16(HEAP + 0x16a000 + 146, 1);
     u64(HEAP + 0x16e008, HEAP + 0x16a000 + 64);
     u64(HEAP + 0x16f000 + 224, HEAP + 0x121000);
     collect = true; step(240, true);
     assert(byte_at(queue + 0xc8) == 0 && canvas_opens == 1);
-    /* A native client takes over; disabling must never close its canvas. */
+    /* The menu takes over. Hide/show never clears its client bit or closes. */
     u8(queue + 0xc8, 2); show_map = false; step(241, false);
     assert(byte_at(queue + 0xc8) == 2 && canvas_closes == 0);
     show_map = true; step(242, false); assert(byte_at(queue + 0xc8) == 2);
-    /* Native close, followed by our direct reopen with the mask untouched. */
-    u8(queue + 0xc8, 0); u32(queue + 0x90, 0); step(270, false);
+    native_close(queue, true); step(270, false);
     assert(canvas_opens == 2 && byte_at(queue + 0xc8) == 0);
-    show_map = false; step(271, false); assert(canvas_closes == 1);
-    /* Unsupported native mask must never be created, cleared or opened. */
-    u8(queue + 0xc8, 0x80); show_map = true; before = writes; step(300, false);
-    assert(writes == before && canvas_opens == 2 && byte_at(queue + 0xc8) == 0x80);
-    u8(queue + 0xc8, 0); step(301, false); assert(canvas_opens == 3);
-    u64(queue + 0x38, 0); before = writes; step(302, false); assert(writes == before);
-    u64(queue + 0x38, HEAP + 0x16b000); u32(queue + 0x90, 0); step(331, false);
-    assert(canvas_opens == 4);
-    show_map = false; step(332, false); assert(byte_at(queue + 0xc8) == 0 && canvas_closes == 2);
+    show_map = false; step(271, false); assert(canvas_closes == 0);
+    /* A missing pointer and a standalone reset are never cleanup proof. */
+    select_canvas(0); show_map = true; step(300, false); assert(canvas_opens == 2);
+    invoke("diag_cache_reset_direct", queue, 0);
+    select_canvas(queue); step(301, false); assert(canvas_opens == 2);
+    u64(queue + 0x38, 0); step(302, false); assert(canvas_opens == 2);
+    u64(queue + 0x38, HEAP + 0x16b000); step(331, false); assert(canvas_opens == 2);
+    show_map = false; step(332, false);
+    assert(byte_at(queue + 0xc8) == 0 && canvas_closes == 0 && inactive_assemblies == 0);
     /* A fully closed map rebinds once; F9/config-off restores the default.
        Reopening/closing requires a fresh bind, and stale chains get no calls. */
     u32(widget + 0xa4, 0); show_map = true; step(400, false);
@@ -441,6 +530,7 @@ static void overlay_scenario(void) {
     /* Same-stage indoor -> outdoor startup, with no native menu bind. */
     u64(HEAP + 0x113010, HEAP + 0x114000); u16(HEAP + 0x111000, 118);
     u64(HEAP + 0x90018, HEAP + 0x180000); u64(HEAP + 0x90020, 501);
+    u64(HEAP + 0x180018, HEAP + 0x174000);
     u64(HEAP + 0x180000 + 118 * 8, HEAP + 0x184000);
     u64(HEAP + 0x184000, HEAP + 0x185000); u16(HEAP + 0x184008, 1);
     u64(HEAP + 0x185000, HEAP + 0x188000); u64(HEAP + 0x185008, 1); u64(HEAP + 0x188000, widget);
@@ -660,7 +750,7 @@ static void overlay_scenario(void) {
        original priority. Only changed ownership transitions call the engine. */
     show_map = false; step(1150,false);
     assert(*(uint32_t *)mapped(widget + 0x98,4) == 11 && *(uint32_t *)mapped(queue + 0x98,4) == 32);
-    u32(widget + 0xa4,0); u32(queue + 0x90,0); u8(queue + 0xc8,0);
+    u32(widget + 0xa4,0); u8(queue + 0xc8,0);
     u32(widget + 0x9c,7); u32(queue + 0x9c,13);
     invoke_ctx("map_enqueue", &queued);
     show_map = true; step(1180,false);
@@ -901,8 +991,8 @@ static void overlay_scenario(void) {
     u32(widget + 0xa4,1); step(1182,false);
     assert(*(uint32_t *)mapped(widget + 0x98,4) == 11 && *(uint32_t *)mapped(queue + 0x98,4) == 32);
     u32(widget + 0xa4,0); u8(queue + 0xc8,2); step(1183,false);
-    assert(*(uint32_t *)mapped(widget + 0x98,4) == 9 && *(uint32_t *)mapped(queue + 0x98,4) == 32);
-    u8(queue + 0xc8,0); u32(queue + 0x90,0); step(1215,false);
+    assert(*(uint32_t *)mapped(widget + 0x98,4) == 11 && *(uint32_t *)mapped(queue + 0x98,4) == 32);
+    u8(queue + 0xc8,0); step(1215,false);
     assert(*(uint32_t *)mapped(queue + 0x98,4) == 10);
     /* A foreign priority change supersedes the lease and is never undone. */
     u32(widget + 0x98,17); u32(queue + 0x98,44); show_map = false; step(1216,false);
@@ -917,8 +1007,8 @@ static void overlay_scenario(void) {
     /* Native takeover restores the canvas priority before sharing it. */
     u8(queue + 0xc8,2); step(1287,false);
     assert(*(uint32_t *)mapped(queue + 0x98,4) == 44);
-    assert(*(uint32_t *)mapped(widget + 0x98,4) == 9);
-    u8(queue + 0xc8,0); u32(queue + 0x90,0); step(1320,false);
+    assert(*(uint32_t *)mapped(widget + 0x98,4) == 17);
+    u8(queue + 0xc8,0); step(1320,false);
     assert(*(uint32_t *)mapped(queue + 0x98,4) == 10);
     /* Temporarily missing links defer restoration, retaining saved priorities. */
     u64(widget + 0x38,0); u64(queue + 0x38,0); show_map = false;
@@ -936,6 +1026,8 @@ static void overlay_scenario(void) {
     u64(widget + 0x38,HEAP + 0x111000); u64(queue + 0x38,HEAP + 0x16b000);
     assert(*(uint32_t *)mapped(widget + 0x9c,4) == 7 && *(uint32_t *)mapped(queue + 0x9c,4) == 13);
     puts("HUD layering: both layers, menu restore, native clients, no repeated calls, foreign changes, faults and retired references: PASS");
+    assert(automatic_status_messages>0&&support_notifications>0);
+    puts("Automatic error status/notification works independently of F8 and extended logging; manual shortcut remains gated: PASS");
     puts("Optional F8 status logging and debounce: PASS");
     puts("Native title header padding preservation and reuse: PASS");
     puts("Title native creation/reuse, localized ID input, menu exclusion, disabled-minimap suppression and fault recovery: PASS");
@@ -982,7 +1074,80 @@ static void pokemon_scenario(void) {
     puts("Pokemon markers: optional map-local bit, menu/transition/indoors exclusion, live toggles, actor/manager/index/capacity/stack checks and host failure handling: PASS");
 }
 
+static void lifecycle_scenario(const char *mode) {
+    prepare_memory();
+    show_map = allow_writes = true;
+    const uint64_t widget = HEAP + 0x110000, first = HEAP + 0x160000, next = HEAP + 0x154000;
+    const uint64_t registry = HEAP + 0x170000;
+    const char anim[] = "Null_ani_all", name[] = "Win_0200_base_minimap";
+    put(HEAP + 0x120000, anim, sizeof anim); u16(HEAP + 0x118000 + 272, sizeof anim - 1);
+    put(HEAP + 0x120100, name, sizeof name); u64(HEAP + 0x119000 + 176, HEAP + 0x120100);
+    u16(HEAP + 0x119000 + 272, sizeof name - 1);
+    invoke("minimap_texture_request", 0, widget);
+    u32(widget + 0xa4, 0);
+    u8(HEAP + 0x118000 + 275, 0); u8(HEAP + 0x119000 + 275, 0);
+    support_status = lifecycle_enqueue = true;
+    if (!strcmp(mode, "lifecycle-decline")) {
+        decline_open = true; step(1, false); invoke("minimap_update", widget, 0);
+        assert(canvas_opens == 1 && guest_calls == 0 && !*(uint64_t *)mapped(registry + 8, 8));
+        step(2, false); assert(canvas_opens == 1);
+        decline_open = false; step(31, false); invoke("minimap_update", widget, 0);
+        assert(canvas_opens == 2 && guest_calls == 1);
+        return;
+    }
+    fail_open_after_link = !strcmp(mode, "lifecycle-partial");
+    step(1, false); invoke("minimap_update", widget, 0);
+    assert(canvas_opens == 1 && *(uint64_t *)mapped(registry + 8, 8) == 1);
+    if (fail_open_after_link) {
+        assert(guest_calls == 0);
+        step(2, true); assert(saw_open_unconfirmed || saw_waiting_cleanup);
+        construct(next); select_canvas(next);
+        step(3, false); invoke("minimap_update", widget, 0);
+        assert(guest_calls == 0 && canvas_opens == 1);
+        native_close(first, true);
+        fail_open_after_link = false;
+        step(4, true); invoke("minimap_update", widget, 0);
+        assert(guest_calls == 1 && canvas_opens == 2 && saw_release);
+        return;
+    }
+    assert(guest_calls == 1);
+    show_map = false; step(2, false); invoke("minimap_update", widget, 0);
+    assert(guest_calls == 1 && byte_at(HEAP + 0x118000 + 275) == 0);
+    show_map = true; step(3, false); invoke("minimap_update", widget, 0);
+    assert(guest_calls == 2 && canvas_opens == 1);
+    /* Native menu assembly/ownership is left to the game. */
+    u8(first + 0xc8, 4); u32(widget + 0xa4, 3); step(4, false);
+    invoke("minimap_update", widget, 0);
+    assert(guest_calls == 2 && byte_at(first + 0xc8) == 4);
+    u32(widget + 0xa4, 0); u8(first + 0xc8, 0);
+    construct(next); select_canvas(next);
+    step(5, false); step(5, true); invoke("minimap_update", widget, 0);
+    assert(saw_waiting_cleanup && saw_inactive_count && guest_calls == 2 && canvas_opens == 1);
+    /* A reset and even a close entry with no matched unlink do not release it. */
+    invoke("diag_cache_reset_direct", first, 0);
+    step(6, false); assert(canvas_opens == 1);
+    omit_unlink_end = !strcmp(mode, "lifecycle-loss");
+    native_close(first, true);
+    step(7, false); step(7, true); invoke("minimap_update", widget, 0);
+    if (omit_unlink_end) {
+        assert(canvas_opens == 1 && guest_calls == 2 && !saw_release);
+        return;
+    }
+    assert(canvas_opens == 2 && guest_calls == 3 && saw_release && saw_close_caller && saw_inactive_count && saw_positive_enqueue);
+    /* A later owner can reuse the first address only as a new construction. */
+    native_close(next, true);
+    MtHookCtx remove = {0}; remove.regs[21] = next; remove.regs[8] = MAIN + 0xebe6fc;
+    invoke_ctx("canvas_remove_dispatch", &remove);
+    remove.regs[2] = next; invoke_ctx("canvas_delete_tail", &remove);
+    remove.regs[2] = first; invoke_ctx("canvas_delete_tail", &remove);
+    construct(first); select_canvas(first);
+    step(8, false); invoke("minimap_update", widget, 0);
+    assert(canvas_opens == 3 && guest_calls == 4 && !canvas_closes && !inactive_assemblies);
+    puts("Lifecycle: hidden injection stopped, warm reuse, replacement gate, exact native unlink, and recycled address: PASS");
+}
+
 int main(int argc, char **argv) {
+    setvbuf(stdout, NULL, _IONBF, 0);
     assert(argc >= 3); snprintf(directory, sizeof directory, "%s", argv[2]);
     Module library = load_module(argv[1]);
     if (!library) { fprintf(stderr, "Loading mod failed: %s\n", module_error()); return 1; }
@@ -997,29 +1162,76 @@ int main(int argc, char **argv) {
                 .module_base = module_base, .call_guest = call_guest, .subscribe = subscribe,
                 .config_bool = config_bool, .config_number = config_number, .config_string = config_string,
                 .frame = frame, .data_dir = data_dir, .key_down = key_down, .notify = notify_player};
+    if (argc > 3 && !strncmp(argv[3], "lifecycle-", 10)) {
+        assert(init(&h, &mod) == MT_OK && nhooks == 97);
+        lifecycle_scenario(argv[3]);
+        unload_module(library);
+        printf("%s: PASS\n", argv[3]);
+        return 0;
+    }
     if (argc > 3 && !strcmp(argv[3],"no-notify")) {
-        h.notify=NULL;assert(init(&h,&mod)==MT_OK && nhooks==39);
+        h.notify=NULL;assert(init(&h,&mod)==MT_OK && nhooks==97);
         pokemon_scenario();assert(notifications==0);
         unload_module(library);puts("Unavailable notification API: gameplay toggles remain usable: PASS");return 0;
     }
     if (argc > 3 && !strcmp(argv[3],"pokemon-test")) {
-        assert(init(&h,&mod)==MT_OK && nhooks==39);pokemon_scenario();unload_module(library);return 0;
+        assert(init(&h,&mod)==MT_OK && nhooks==97);pokemon_scenario();unload_module(library);return 0;
     }
     if (argc > 3 && !strcmp(argv[3],"newer-host")) {
         /* API 0.7 appends save_identity; API 0.6 mods must use only the prefix. */
         struct { MtHost host; void *save_identity; } newer = {h, NULL};
         newer.host.size = sizeof newer; newer.host.api_version = 7;
-        assert(init(&newer.host,&mod) == MT_OK && nhooks == 39);
+        assert(init(&newer.host,&mod) == MT_OK && nhooks == 97);
         overlay_scenario(); unload_module(library);
         puts("API 0.6 plugin on API 0.7 extended host: PASS"); return 0;
     }
-    if (argc > 3) {
-        if (!strcmp(argv[3],"wrong-build")) h.game_build_id = "00000000000000000000000000000000";
-        else if (!strcmp(argv[3],"old-api")) h.size = offsetof(MtHost,frame);
-        else return 2;
-        assert(init(&h,&mod) == MT_ERR_VERSION && !nhooks && !frame_handler);
-        puts("Unsupported build/API rejected: PASS"); return 0;
+    if (argc > 3 && !strcmp(argv[3], "recompia-build-id")) {
+        h.host_name = "Recompia 0.22.4 fixture";
+        h.game_build_id = "76a489f3bd3642fa5e18bd83d32c98bacc5f7d0e000000000000000000000000";
+        assert(init(&h, &mod) == MT_OK && nhooks == 97);
+        lifecycle_scenario("lifecycle-replace");
+        unload_module(library);
+        puts("Recompia padded build ID and lifecycle: PASS");
+        return 0;
     }
-    assert(init(&h,&mod) == MT_OK && nhooks == 39);
+    if (argc > 3) {
+        const char *expected = NULL;
+        int code = MT_ERR_VERSION;
+        if (!strcmp(argv[3], "wrong-build")) {
+            h.game_build_id = "76a489f3bd3642fa5e18bd83d32c98ba00112233";
+            expected = "unexpected main build ID";
+        } else if (!strcmp(argv[3], "wrong-padding")) {
+            h.game_build_id = "76a489f3bd3642fa5e18bd83d32c98bacc5f7d0e000000000000000000000001";
+            expected = "unexpected main build ID";
+        } else if (!strcmp(argv[3], "truncated-build")) {
+            h.game_build_id = "76a489f3bd3642fa5e18bd83d32c98ba";
+            expected = "unexpected main build ID";
+        } else if (!strcmp(argv[3], "old-api")) {
+            h.size = offsetof(MtHost, frame);
+            expected = "host API table too short";
+        } else if (!strcmp(argv[3], "old-api-version")) {
+            h.api_version = MT_API_VERSION - 1;
+            expected = "Modtopia API older";
+        } else if (!strcmp(argv[3], "missing-api")) {
+            h.call_guest = NULL;
+            expected = "missing host API member call_guest";
+        } else if (!strcmp(argv[3], "missing-build")) {
+            h.game_build_id = NULL;
+            expected = "main build ID missing";
+        } else if (!strcmp(argv[3], "wrong-game")) {
+            h.game_version = "1.0.5";
+            expected = "expected game version 2.0.1";
+        } else if (!strcmp(argv[3], "missing-hook")) {
+            refused_hook = "canvas_constructed";
+            code = MT_ERR_UNKNOWN;
+            expected = "hook canvas_constructed refused";
+        } else return 2;
+        assert(init(&h, &mod) == code && !nhooks && !frame_handler);
+        assert(strstr(startup_rejection, expected));
+        unload_module(library);
+        printf("%s startup diagnostic: PASS\n", argv[3]);
+        return 0;
+    }
+    assert(init(&h,&mod) == MT_OK && nhooks == 97);
     overlay_scenario(); unload_module(library); return 0;
 }

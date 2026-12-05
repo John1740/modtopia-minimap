@@ -6,6 +6,12 @@ private diagnostics source is needed to compile it or run synthetic tests.
 - `src/mod.c`: Modtopia entry point, hook registration, configurable shortcuts.
 - `src/overlay.c`: minimap lifecycle, native transforms, marker adjustments,
   localized label and drawing-priority ownership/restoration.
+- `src/native_cache.c`: canvas-owned native texture-reference storage and capacity cutoff.
+- `src/canvas.c`: observed native registration lifecycle; the mod never closes canvases.
+- `src/combined.c`: opt-in bounded lifetime, reset and copied-command diagnostics.
+- `src/events.c`: small adapter for the native boundaries used by the recorder.
+- `src/support.c`: automatic runtime reports and rate-limited log-request notifications.
+- `src/levels.c`: scoped cross-level Pokemon visibility.
 - `src/triage.c`: optional beta troubleshooting with bounded sampling and rate-limited output to the host log.
 - `tests/test_host.c`: synthetic host and fake game-memory scenarios; loads the
   actual native plugin using the platform's library loader.

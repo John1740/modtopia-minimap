@@ -15,14 +15,17 @@ This is a beta intended for testing.
 
 | Platform | Status |
 | --- | --- |
-| Windows x64 | Compatibility confirmed on Recompia 0.18.0 and Pokopia Native 1.6.7 |
-| Linux x64 | gameplay testing needed |
+| Windows x64 | Tested on Recompia and Pokopia Native |
+| Linux x64 | Tested on Recompia |
 
-Link Play has also been tested on Pokopia Native 1.6.7 on Windows.
+Link Play was tested in earlier releases on Pokopia Native on Windows; this beta needs retesting.
 
 Requires **Modtopia >=0.6.2 and <1.0.0** and the supported **Pokopia 2.0.1**
 game build.
 Hosts without Modtopia cannot load this native plugin.
+
+**Linux with comma-decimal locales:** use Recompia **0.23.0 or newer**, which fixes
+decimal settings failing to load or save correctly.
 
 ## Install
 
@@ -31,12 +34,11 @@ Hosts without Modtopia cannot load this native plugin.
 3. Enable and approve the mod in the host's mod manager, then launch the game.
    The host may update its generated game code to include the required hooks.
 
-**Known beta issue:** crashes have been reported with Show all Pokemon enabled
-on Recompia 0.21.0. This version can skip some invalid minimap draws, but the
-cause is still under investigation. Leave Show all Pokemon off if affected.
-If a warning appears, send me the current game log before restarting. For crashes,
-also include the crash report. Extended troubleshooting log adds more detail and
-is off by default.
+**Beta testing:** previous crashes with Show all Pokemon are not yet confirmed fixed.
+This update changes texture handling and improves error reports. If a warning appears,
+send me the current game log before restarting. For crashes, also include the crash
+report. Enable Extended troubleshooting log when testing to collect more detail;
+it is off by default.
 
 ## Settings
 
@@ -44,7 +46,7 @@ is off by default.
 | --- | --- |
 | Enable minimap | Show or hide the gameplay minimap |
 | Minimap size (%) | 25-150%; default 60%, with 100% as the original map size |
-| Show all Pokemon | Off by default; also show Pokemon without an active request |
+| Show all Pokemon | Off by default; also show Pokemon without an active request, including other terrain levels |
 | Map zoom | 1-3x; default 1.75x. Zooms around the player without changing the frame size |
 | Minimap corner | Top right (default) or bottom left|
 | Fine-tune position | Off by default; enables the two adjustments below |
@@ -64,8 +66,9 @@ game functions to display the minimap. Normal load/toggle/error messages, reject
 optional troubleshooting output go to the host's existing log. The mod creates
 no profiling dumps or separate diagnostic files. Extended logging is off by default.
 When enabled, it writes periodic settings, player-position and rendering details
-to the existing game log. If an invalid minimap draw is skipped, a notification
-asks you to manually share the log. Nothing is uploaded automatically. Review logs for
+to the existing game log. If the mod detects a rejected draw, an unexpected runtime issue or a detailed
+diagnostic incident, a notification asks you to manually share the log. Core warnings
+remain active with extended logging off. Notifications need host support. Nothing is uploaded automatically. Review logs for
 personal information before sharing them.
 
 ## Build from source

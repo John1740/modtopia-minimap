@@ -3,6 +3,8 @@
    Bounded history; stale/ambiguous attribution is explicitly labelled. */
 #include "lifetime.h"
 #include "overlay.h"
+#include "native_cache.h"
+#include "combined.h"
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -97,15 +99,19 @@ void lifetime_consume(MtHookCtx *ctx){
 }
 int lifetime_hook(MtHookCtx *ctx,void *user){
     if(!atomic_load(&enabled))return MT_CONTINUE;
-    unsigned kind=(unsigned)(uintptr_t)user;uint64_t f=atomic_load(&frame_now),sp=host->reg_get(ctx,MT_REG_SP);
+    unsigned kind=(unsigned)(uintptr_t)user;
+    if(kind==7||kind==9||kind==10||kind==11)combined_command(ctx,kind);
+    uint64_t f=atomic_load(&frame_now),sp=host->reg_get(ctx,MT_REG_SP);
     if(kind==12)return guard_draw(ctx);
     if(kind==4){
+        native_cache_bind(ctx);
         uint64_t owner=host->reg_get(ctx,20),request=host->reg_get(ctx,19),token=host->reg_get(ctx,1);
         if(!lock())return MT_CONTINUE;Owner *o=owner_at(owner,false);uint64_t generation=o?o->generation:0;unlock();if(!o)return MT_CONTINUE;
         Bind b={.frame=f,.owner=owner,.request=request,.generation=generation};b.texture=texture_at(token);
         b.asset_key=ptr(request+8);b.count=ptr(owner+0x2cb0);b.capacity=ptr(owner+0x2cb8);uint64_t cache=ptr(owner+0x2ca8);
         b.index=cache&&token>=cache&&(token-cache)%32==0?(token-cache)/32:UINT64_MAX;
         b.map=consuming.map&&consuming.owner==owner&&consuming.request==request&&consuming.frame==f&&sp<=UINT64_MAX-0xb0&&sp+0xb0==consuming.stack;
+        combined_bind(ctx,b.map!=0);
         if(!lock())return MT_CONTINUE;b.sequence=++sequence;++bind_count;binds[(token>>5)&127]=b;unlock();
     }else if(kind==5||kind==6){
         uint64_t a=host->reg_get(ctx,kind==5?19:0),count=ptr(a+0x2cb0);
@@ -238,6 +244,8 @@ static int guard_draw(MtHookCtx *ctx){
         snprintf(line,sizeof line,"MinimapGuard view ptr=%llx readable=%u words=%llx,%llx,%llx,%llx,%llx,%llx,%llx,%llx",U(t.payload),readable,U(raw[0]),U(raw[1]),U(raw[2]),U(raw[3]),U(raw[4]),U(raw[5]),U(raw[6]),U(raw[7]));host->log(self,MT_LOG_INFO,line);
         }
         lifetime_dump("guard-incident");
+        native_cache_dump("texture-guard-incident");
+        combined_dump("texture-guard-incident");
     }
     return MT_CONTINUE;
 }

@@ -48,7 +48,7 @@ def check_binary(binary, target):
 
 def build_inputs():
     paths = [ROOT / name for name in ("mod.toml", "README.md", "LICENSE", "build.py",
-             "tests/test_host.c", "scripts/toolchain.json", "vendor/modtopia/UPSTREAM.json",
+             "tests/test_host.c", "tests/test_native_cache.c", "tests/levels_test.c", "tests/combined_test.c", "tests/support_test.c", "tests/events_test.c", "scripts/toolchain.json", "vendor/modtopia/UPSTREAM.json",
              "vendor/modtopia/LICENSE", "vendor/modtopia/include/modtopia/modtopia.h")]
     paths += sorted((ROOT / "src").glob("*"))
     return {p.relative_to(ROOT).as_posix(): sha256(p.read_bytes()) for p in paths if p.is_file()}
@@ -59,7 +59,7 @@ def metadata():
     mod = tomllib.loads(source.decode())
     assert mod["id"] == "minimap" and mod["name"] == "Minimap" and mod["authors"] == ["John"]
     assert mod["platforms"] == list(TARGETS)
-    assert len(mod["hooks"]["2.0.1"]) == 39 and mod["loader"] == ">=0.6.2 <1.0.0"
+    assert len(mod["hooks"]["2.0.1"]) == 97 and mod["loader"] == ">=0.6.2 <1.0.0"
     settings = {s["key"]: s for s in mod["settings"]}
     assert settings["map_scale"]["default"] == 60 and settings["map_corner"]["default"] == "Top right"
     assert settings["map_zoom"]["default"] == 1.75 and settings["map_zoom"]["min"] == 1 and settings["map_zoom"]["max"] == 3
@@ -82,17 +82,37 @@ def build_target(zig, target, directory, mod, inputs, skip_tests):
         subprocess.run([str(x) for x in command], cwd=ROOT, env=env, check=True)
     flags = ["-target", TARGETS[target][0], "-std=c11", "-O2", "-g0", "-s",
              f"-ffile-prefix-map={ROOT}=.", "-Wall", "-Wextra", "-Werror", "-I", ROOT / "vendor/modtopia/include"]
-    libraries = [] if target == "windows-x64" else ["-lm"]
+    libraries = [] if target == "windows-x64" else ["-lm", "-pthread"]
     binary = out / TARGETS[target][1]
-    run(zig, "cc", *flags, "-shared", ROOT / "src/mod.c", ROOT / "src/overlay.c", ROOT / "src/triage.c", ROOT / "src/trace.c", ROOT / "src/lifetime.c", *libraries, "-o", binary)
+    run(zig, "cc", *flags, "-shared", ROOT / "src/mod.c", ROOT / "src/overlay.c", ROOT / "src/triage.c", ROOT / "src/trace.c", ROOT / "src/lifetime.c", ROOT / "src/canvas.c", ROOT / "src/events.c", ROOT / "src/support.c", ROOT / "src/native_cache.c", ROOT / "src/combined.c", ROOT / "src/levels.c", *libraries, "-o", binary)
     check_binary(binary.read_bytes(), target)
     tested = False
     if not skip_tests and target == native_target():
         test = out / ("test_host.exe" if sys.platform == "win32" else "test_host")
         test_libs = ["-ldl"] if sys.platform == "linux" else []
         run(zig, "cc", *flags, ROOT / "tests/test_host.c", *test_libs, "-o", test)
-        for mode in ((), ("newer-host",), ("wrong-build",), ("old-api",), ("pokemon-test",), ("no-notify",)):
+        for mode in ((), ("newer-host",), ("recompia-build-id",), ("wrong-build",),
+                     ("wrong-padding",), ("truncated-build",), ("old-api",), ("old-api-version",),
+                     ("missing-api",), ("missing-build",), ("wrong-game",), ("missing-hook",),
+                     ("pokemon-test",), ("no-notify",), ("lifecycle-replace",),
+                     ("lifecycle-loss",), ("lifecycle-partial",), ("lifecycle-decline",),
+):
             run(test, binary, out, *mode)
+        cache_test = out / ("test_native_cache.exe" if sys.platform == "win32" else "test_native_cache")
+        run(zig, "cc", *flags, ROOT / "tests/test_native_cache.c", "-o", cache_test)
+        run(cache_test)
+        levels_test = out / ("levels_test.exe" if sys.platform == "win32" else "levels_test")
+        run(zig, "cc", *flags, ROOT / "tests/levels_test.c", ROOT / "src/levels.c", ROOT / "src/support.c", "-o", levels_test)
+        run(levels_test)
+        combined_test = out / ("combined_test.exe" if sys.platform == "win32" else "combined_test")
+        run(zig, "cc", *flags, ROOT / "tests/combined_test.c", *libraries, "-o", combined_test)
+        run(combined_test)
+        support_test = out / ("support_test.exe" if sys.platform == "win32" else "support_test")
+        run(zig, "cc", *flags, ROOT / "tests/support_test.c", ROOT / "src/support.c", "-o", support_test)
+        run(support_test)
+        events_test = out / ("events_test.exe" if sys.platform == "win32" else "events_test")
+        run(zig, "cc", *flags, ROOT / "tests/events_test.c", ROOT / "src/events.c", "-o", events_test)
+        run(events_test)
         assert not list(out.glob("*.jsonl")), "Normal release must not create profiling files"
         tested = True
     report = {"version": mod["version"], "target": target, "binary": binary.name,

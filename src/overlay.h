@@ -5,6 +5,7 @@
 #include <stdbool.h>
 void overlay_init(const MtHost *h, MtMod *mod, uint64_t main_base);
 void overlay_frame(uint64_t frame);
+void overlay_canvas_phase(void);
 void overlay_bind(uint64_t widget, uint64_t layout, uint64_t texture, uint64_t record);
 void overlay_draw(uint64_t pane);
 void overlay_render(uint64_t object);
@@ -21,3 +22,7 @@ void overlay_zoom_uv(uint64_t subject, uint64_t pane, uint64_t vertex, uint64_t 
 #endif
 
 bool overlay_guard_allowed(uint64_t owner);
+
+bool overlay_pokemon_levels_allowed(uint64_t widget);
+
+void overlay_health(void);

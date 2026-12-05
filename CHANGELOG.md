@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.3
+
+- Increase native map texture-reference capacity and leave canvas cleanup to the game.
+- Show Pokemon on other terrain levels when Show all Pokemon is enabled.
+- Improve opt-in diagnostics for texture lifetimes, cache resets and copied drawing commands, with bounded history and protected map-view records.
+- Remove obsolete private-cache code and duplicate investigation tracing.
+- The reported crashes are not yet confirmed fixed; this remains a beta for longer testing.
+
 ## 0.2.2
 
 - Add limited protection that skips certain invalid gameplay minimap draws and displays a notification asking for the current game log.
