@@ -3,7 +3,7 @@
 A Pokopia minimap mod for Modtopia.
 
 This mod reuses Pokopia's menu map and adds it to the HUD as a minimap.
-The minimap's position, size and zoom can be configured. The map can be toggled on and off (default: F9) and you can toggle between the zoom and the full map (default: F10). The map can also show the position of all pokemon (default: off).
+The minimap's position, size and viewing distance can be configured. Press M to switch to a larger, centred map; the game keeps running. The map can be toggled on and off (default: F9), and you can switch between the player-centred view and the full region map (default: F10). The map can also show the position of all pokemon (default: off).
 
 
 ![Minimap displayed in the top-right corner during gameplay](docs/images/minimap-gameplay.png)
@@ -42,17 +42,20 @@ it is off by default.
 
 ## Settings
 
+Viewing distance replaces the old zoom multiplier and starts at 14,400. F10 still switches between the player-centred view and the full region map.
+
 | Setting | Behavior |
 | --- | --- |
 | Enable minimap | Show or hide the gameplay minimap |
 | Minimap size (%) | 25-150%; default 60%, with 100% as the original map size |
 | Show all Pokemon | Off by default; also show Pokemon without an active request, including other terrain levels |
-| Map zoom | 1-3x; default 1.75x. Zooms around the player without changing the frame size |
+| Viewing distance | 8,400-25,200; default 14,400. Smaller values zoom in |
 | Minimap corner | Top right (default) or bottom left|
 | Fine-tune position | Off by default; enables the two adjustments below |
 | Horizontal adjustment | Moves relative to the selected corner; positive is right |
 | Vertical adjustment | Moves relative to the selected corner; positive is down |
 | Toggle minimap | Configurable shortcut, F9 by default; changes visibility for this session |
+| Toggle fullscreen map | Configurable shortcut, M by default; enlarge the map or restore the minimap |
 | Toggle zoom | Configurable shortcut, F10 by default; switches between full and zoomed views |
 | Extended troubleshooting log | Off by default; records additional details periodically to help investigate crashes |
 | Enable troubleshooting shortcut | Off by default; enable when reporting a problem |

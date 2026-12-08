@@ -223,6 +223,6 @@ MT_EXPORT int mod_init(const MtHost *h, MtMod *mod) {
     if (result != MT_OK) return result;
     result = host->subscribe(mod, "FrameStart", MT_PRIORITY_LOW, frame, NULL);
     if (result != MT_OK) return reject_start(h, mod, result, "FrameStart subscription refused by host");
-    host->log(mod,MT_LOG_INFO,"Minimap 0.2.4 beta loaded; native texture storage and guarded drawing; extended troubleshooting is opt-in.");
+    host->log(mod,MT_LOG_INFO,"Minimap 0.3.0 beta loaded; native texture storage and guarded drawing; extended troubleshooting is opt-in.");
     return MT_OK;
 }

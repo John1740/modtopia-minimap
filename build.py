@@ -48,7 +48,7 @@ def check_binary(binary, target):
 
 def build_inputs():
     paths = [ROOT / name for name in ("mod.toml", "README.md", "LICENSE", "build.py",
-             "tests/test_host.c", "tests/wait_test.c", "tests/test_native_cache.c", "tests/levels_test.c", "tests/combined_test.c", "tests/support_test.c", "tests/events_test.c", "scripts/toolchain.json", "vendor/modtopia/UPSTREAM.json",
+             "tests/test_host.c", "tests/lifetime_perf_test.c", "tests/wait_test.c", "tests/test_native_cache.c", "tests/levels_test.c", "tests/combined_test.c", "tests/support_test.c", "tests/events_test.c", "scripts/toolchain.json", "vendor/modtopia/UPSTREAM.json",
              "vendor/modtopia/LICENSE", "vendor/modtopia/include/modtopia/modtopia.h")]
     paths += sorted((ROOT / "src").glob("*"))
     return {p.relative_to(ROOT).as_posix(): sha256(p.read_bytes()) for p in paths if p.is_file()}
@@ -62,10 +62,11 @@ def metadata():
     assert len(mod["hooks"]["2.0.1"]) == 97 and mod["loader"] == ">=0.6.2 <1.0.0"
     settings = {s["key"]: s for s in mod["settings"]}
     assert settings["map_scale"]["default"] == 60 and settings["map_corner"]["default"] == "Top right"
-    assert settings["map_zoom"]["default"] == 1.75 and settings["map_zoom"]["min"] == 1 and settings["map_zoom"]["max"] == 3
+    assert settings["map_view_distance"]["default"] == 14400 and settings["map_view_distance"]["min"] == 8400 and settings["map_view_distance"]["max"] == 25200
     assert settings["pokemon_markers"]["default"] is False
     assert settings["extended_log"]["default"] is False
     assert settings["zoom_key"]["default"] == "F10"
+    assert settings["fullscreen_key"]["default"] == "M"
     assert settings["manual_offset"]["default"] is False and settings["support_status"]["default"] is False
     provenance = json.loads((ROOT / "vendor/modtopia/UPSTREAM.json").read_text())
     for entry in provenance["files"]:
@@ -110,6 +111,9 @@ def build_target(zig, target, directory, mod, inputs, skip_tests):
         wait_test = out / ("wait_test.exe" if sys.platform == "win32" else "wait_test")
         run(zig, "cc", *flags, ROOT / "tests/wait_test.c", *libraries, "-o", wait_test)
         run(wait_test)
+        lifetime_perf_test = out / ("lifetime_perf_test.exe" if sys.platform == "win32" else "lifetime_perf_test")
+        run(zig, "cc", *flags, ROOT / "tests/lifetime_perf_test.c", *libraries, "-o", lifetime_perf_test)
+        run(lifetime_perf_test)
         support_test = out / ("support_test.exe" if sys.platform == "win32" else "support_test")
         run(zig, "cc", *flags, ROOT / "tests/support_test.c", ROOT / "src/support.c", "-o", support_test)
         run(support_test)

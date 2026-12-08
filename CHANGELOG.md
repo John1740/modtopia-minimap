@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0
+
+- Add a centred fullscreen map: press M to enlarge the minimap, and M again to restore it. The game keeps running.
+- Replace Map zoom with Viewing distance, giving the same world coverage in different regions. Default: 14,400; smaller values zoom in.
+- Reduce texture metadata reads and history collection when Extended troubleshooting is off, while keeping draw and cache guards active.
+- Keep diagnostics opt-in, with automatic incident reporting for protection failures.
+- This remains a beta; the historical crashes are not yet confirmed fixed.
+
 ## 0.2.4
 
 - Improve troubleshooting reliability by briefly waiting for the diagnostic recorder instead of immediately dropping observations when it is busy.

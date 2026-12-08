@@ -27,7 +27,7 @@ static MtMod *self;
 static uint64_t base;
 static atomic_flag guard=ATOMIC_FLAG_INIT;
 static atomic_uint_fast64_t frame_now, losses, skips, attempts, enlarged, fallbacks, quarantined;
-static atomic_bool disable_expansion, notice, incident_pending;
+static atomic_bool disable_expansion, notice, incident_pending, detailed;
 static Canvas canvases[OWNERS];
 static Binding history[HISTORY];
 static struct {uint64_t view;char name[65];} names[128];
@@ -203,17 +203,22 @@ void native_cache_forget(uint64_t owner) {
     unlock();
 }
 void native_cache_bind(MtHookCtx *ctx) {
-    uint64_t owner=host->reg_get(ctx,20),wrapper=host->reg_get(ctx,1),req=host->reg_get(ctx,19);
+    uint64_t owner=host->reg_get(ctx,20),wrapper=host->reg_get(ctx,1);
+    bool detail=atomic_load_explicit(&detailed,memory_order_relaxed);
     if(!lock())return;
-    Canvas *c=find(owner);
-    if(!c){unlock();return;}
+    Canvas *c=find(owner);if(!c){unlock();return;}
+    uint64_t count=ptr(owner+0x2cb0);
+    uint64_t index=wrapper>=c->backing&&(wrapper-c->backing)%32==0?(wrapper-c->backing)/32:UINT64_MAX;
+    bool invalid=index>=c->capacity||count>c->capacity;
+    if(count>c->peak)c->peak=count;
+    /* The default path retains backing validation and peak counters, without
+       reading texture metadata/names or building a diagnostic history. */
+    if(!detail){unlock();if(invalid)issue("bind-outside-recorded-backing",owner,wrapper,count);return;}
+    uint64_t req=host->reg_get(ctx,19);
     Binding b={.frame=atomic_load(&frame_now),.owner=owner,.serial=c->serial,.generation=c->resets,
-        .request=req,.wrapper=wrapper,.key=ptr(req+8),.view=ptr(wrapper+8),.count=ptr(owner+0x2cb0)};
-    b.index=wrapper>=c->backing&&(wrapper-c->backing)%32==0?(wrapper-c->backing)/32:UINT64_MAX;
-    bool invalid=b.index>=c->capacity || b.count>c->capacity;
+        .request=req,.wrapper=wrapper,.key=ptr(req+8),.view=ptr(wrapper+8),.count=count,.index=index};
     bool first=false;
-    if(!invalid){uint64_t mask=UINT64_C(1)<<(b.index%64);first=!(c->seen[b.index/64]&mask);c->seen[b.index/64]|=mask;}
-    if(b.count>c->peak)c->peak=b.count;
+    if(!invalid){uint64_t mask=UINT64_C(1)<<(index%64);first=!(c->seen[index/64]&mask);c->seen[index/64]|=mask;}
     b.descriptor=ptr(b.view+0x38);
     unsigned ni=(unsigned)((b.view>>4)%128);
     if(names[ni].view==b.view)memcpy(b.name,names[ni].name,sizeof b.name);
@@ -222,13 +227,9 @@ void native_cache_bind(MtHookCtx *ctx) {
         for(unsigned i=0;i<64&&name;++i){unsigned char ch=0;if(!rd(name+i,&ch,1)||!ch)break;b.name[i]=(ch>=32&&ch<127)?(char)ch:'?';}
         names[ni].view=b.view;memcpy(names[ni].name,b.name,sizeof b.name);
     }
-    history[next_history++%HISTORY]=b;
-    unlock();
-    if(invalid)issue("bind-outside-recorded-backing",owner,wrapper,b.count);
-    if((first&&host->config_bool(self,"extended_log"))||invalid) {
-        char line[460];snprintf(line,sizeof line,"NativeCache first-bind frame=%"PRIu64" owner=%"PRIx64" serial=%"PRIu64" reset=%"PRIu64" index=%"PRIu64" count=%"PRIu64" key=%"PRIx64" wrapper=%"PRIx64" view=%"PRIx64" descriptor=%"PRIx64" historical_name=%.64s",b.frame,b.owner,b.serial,b.generation,b.index,b.count,b.key,b.wrapper,b.view,b.descriptor,b.name);
-        host->log(self,MT_LOG_INFO,line);
-    }
+    history[next_history++%HISTORY]=b;unlock();
+    if(invalid)issue("bind-outside-recorded-backing",owner,wrapper,count);
+    if(first||invalid){char line[460];snprintf(line,sizeof line,"NativeCache first-bind frame=%"PRIu64" owner=%"PRIx64" serial=%"PRIu64" reset=%"PRIu64" index=%"PRIu64" count=%"PRIu64" key=%"PRIx64" wrapper=%"PRIx64" view=%"PRIx64" descriptor=%"PRIx64" historical_name=%.64s",b.frame,b.owner,b.serial,b.generation,b.index,b.count,b.key,b.wrapper,b.view,b.descriptor,b.name);host->log(self,MT_LOG_INFO,line);}
 }
 void native_cache_dump(const char *reason) {
     Canvas cc[OWNERS];Binding hh[HISTORY];
@@ -241,12 +242,15 @@ void native_cache_dump(const char *reason) {
 }
 void native_cache_frame(uint64_t frame) {
     atomic_store(&frame_now,frame);
+    bool detail=host->config_bool(self,"extended_log")!=0;
+    bool was=atomic_exchange_explicit(&detailed,detail,memory_order_relaxed);
+    if(was!=detail&&lock()){memset(history,0,sizeof history);memset(names,0,sizeof names);next_history=0;for(unsigned i=0;i<OWNERS;++i)memset(canvases[i].seen,0,sizeof canvases[i].seen);unlock();}
     if(atomic_exchange(&notice,false)&&!notified){notified=true;if(MT_HOST_HAS(host,notify)&&host->notify)host->notify(self,"Minimap cache warning. Please send John the current game log before restarting.",12.0);}
     if(atomic_exchange(&incident_pending,false)){native_cache_dump("incident");lifetime_dump("native-cache-incident");trace_dump("native-cache-incident");}
-    else if(frame%600==0&&host->config_bool(self,"extended_log"))native_cache_dump("periodic");
+    else if(frame%600==0&&detail)native_cache_dump("periodic");
 }
 int native_cache_init(const MtHost *h,MtMod *m,uint64_t b) {
-    host=h;self=m;base=b;
+    host=h;self=m;base=b;atomic_store(&detailed,host->config_bool(self,"extended_log")!=0);
     static const struct {const char *name;MtHookFn fn;} hooks[]={
         {"nc_allocate",allocation},{"nc_header",header},{"nc_constructed",constructed},{"nc_consume_entry",consume}};
     for(unsigned i=0;i<sizeof hooks/sizeof *hooks;++i){int r=host->hook(self,hooks[i].name,hooks[i].fn,NULL);if(r!=MT_OK)return r;}

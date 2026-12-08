@@ -29,7 +29,7 @@ typedef struct Request {
     uint64_t address, frame, first[2];
     uint8_t flags;
     bool correct_scale, corrected, zoom;
-    float player_offset[2], zoom_center[2], anchor[2], zoom_factor, icon_factor;
+    float player_offset[2], zoom_center[2], anchor[2], zoom_factor[2], icon_factor[2];
     bool has_anchor;
     float center[2], factor[2], original_position[2];
     uint64_t owner_reference;
@@ -51,8 +51,8 @@ static struct {
     uint64_t base, widget, layout, texture, renderer, anim;
     uint64_t frame, last_refresh, failures;
     uint64_t composition_errors;
-    bool zoom_enabled, zoom_valid, zoom_key, zoom_center_valid;
-    float zoom_uv[4][2], zoom_offset[2], zoom_center[2], zoom_factor, icon_factor;
+    bool zoom_enabled, zoom_valid, zoom_key, zoom_center_valid, fullscreen, fullscreen_key;
+    float zoom_uv[4][2], zoom_offset[2], zoom_center[2], zoom_factor[2], icon_factor, zoom_span_world;
     uint64_t zoom_writes, zoom_errors;
     DrawOrder draw_order[2];
     uint64_t order_errors;
@@ -332,7 +332,16 @@ static void attachment_scale(uint32_t phase) {
     bool want = state.active && phase == 0 &&
         isfinite(percent) && percent >= 25 && percent <= 150;
     float desired[2]; memcpy(desired, original, sizeof desired);
-    if (want) { desired[0] *= (float)(percent / 100.0); desired[1] *= (float)(percent / 100.0); }
+    if (want) {
+        float factor=(float)(percent/100.0);
+        if(state.fullscreen){
+            uint64_t ui=ptr(state.base+0x35618d0);uint32_t size[2];
+            if(!ui||!rd(ui+0x48,size,sizeof size)||size[0]<640||size[0]>16384||size[1]<360||size[1]>16384||original[0]<=0||original[1]<=0){++state.scale_errors;return;}
+            factor=fminf(size[0]*0.90f/(548.0f*original[0]),size[1]*0.90f/(589.0f*original[1]));
+            factor=fminf(factor,fminf(8.0f,fminf(8.0f/original[0],8.0f/original[1])));
+        }
+        desired[0]*=factor;desired[1]*=factor;
+    }
     if (memcmp(current, desired, sizeof desired)) {
         uint32_t dirty = (flags & ~4u) | 0x20000;
         if (state.host->mem_write(state.position_root + 0x104, &dirty, 4) != MT_OK ||
@@ -485,6 +494,7 @@ static bool corner_position(float out[3]) {
     float sx = state.scale_applied[0], sy = state.scale_applied[1];
     if (!isfinite(sx) || !isfinite(sy) || sx <= 0 || sy <= 0 || sx > 8 || sy > 8) return false;
     const float padding = 6, left = 274, right = 274, top = 309, bottom = 280;
+    if(state.fullscreen){out[0]=0;out[1]=-(top-bottom)*sy*0.5f;return true;}
     out[0] = state.corner == 0 ? size[0] * .5f - padding - right * sx : size[0] * -.5f + padding + left * sx;
     out[1] = state.corner == 1 ? size[1] * -.5f + padding + bottom * sy : size[1] * .5f - padding - top * sy;
     if (state.host->config_bool(state.mod, "manual_offset")) {
@@ -666,14 +676,20 @@ void overlay_zoom_uv(uint64_t subject, uint64_t pane, uint64_t vertex,
         }
         /* Native centred-Y is inverted again by ab55a8 when requests
            enter screen coordinates. Terrain UVs and request offsets use +Z. */
-        double configured=host->config_number(state.mod,"map_zoom");
-        float zoom=isfinite(configured)?(float)fmax(1.0,fmin(3.0,configured)):1.75f;
-        state.zoom_factor=zoom; state.icon_factor=1.0f+(zoom-1.0f)*0.5f;
+        double configured=host->config_number(state.mod,"map_view_distance");
+        float distance=isfinite(configured)?(float)fmax(8400.0,fmin(25200.0,configured)):14400.0f;
+        float zoom=25200.0f/distance;
+        /* Fixed world coverage, calibrated near the
+           25284-unit region's old1.75x view. Do not clamp per-axis factors to1:
+           a small region can legitimately occupy less than this viewport. */
+        state.zoom_span_world=distance;
+        state.icon_factor=1.0f+(zoom-1.0f)*0.5f;
+        for(unsigned i=0;i<2;++i)state.zoom_factor[i]=extent[i]/state.zoom_span_world;
         triage_zoom("calculating",position,origin,extent,texture,zoom);
         float delta[2]={position[0]-origin[0],position[2]-origin[1]};
         bool outside=false;
         for (unsigned i=0;i<2;++i) {
-            float centre=0.5f+delta[i]/texture[i], half=extent[i]/texture[i]/(2.0f*zoom);
+            float centre=0.5f+delta[i]/texture[i], half=state.zoom_span_world/(2.0f*texture[i]);
             outside |= centre-half<0 || centre+half>1;
             if (!isfinite(centre) || !isfinite(half) || half<=0 || half>4 || fabsf(centre)>8) {
                 triage_zoom("invalid-crop",position,origin,extent,texture,zoom);
@@ -715,6 +731,13 @@ void overlay_frame(uint64_t frame) {
         state.host->log(state.mod, MT_LOG_INFO, state.hidden ? "Minimap off for this session." : "Minimap on for this session.");
     }
     state.toggle_down = down;
+    const char *fullscreen_key=state.host->config_string(state.mod,"fullscreen_key");
+    bool fullscreen_down=fullscreen_key&&MT_HOST_HAS(state.host,key_down)&&state.host->key_down&&state.host->key_down(state.mod,fullscreen_key);
+    uint32_t map_phase=~0u;
+    bool can_enlarge=configured&&!state.hidden&&state.availability_known&&state.outdoors&&context_ready()&&rd(state.widget+0xa4,&map_phase,4)&&map_phase==0;
+    if(fullscreen_down&&!state.fullscreen_key&&can_enlarge)state.fullscreen=!state.fullscreen;
+    state.fullscreen_key=fullscreen_down;
+    if(!configured||state.hidden)state.fullscreen=false;
     state.requested = configured && !state.hidden && state.availability_known && state.outdoors;
     state.ready = context_ready();
     state.active = state.requested && state.ready && canvas_current(state.canvas);
@@ -780,14 +803,15 @@ static void request_scale_metadata(Request *request, uint64_t description, uint6
         if (!isfinite(state.scale_saved[i]) || fabsf(state.scale_saved[i]) < 0.0001f ||
             !isfinite(request->original_position[i]) || fabsf(request->original_position[i]) > 10000000) return;
         request->factor[i] = state.scale_applied[i] / state.scale_saved[i];
-        if (!isfinite(request->factor[i]) || request->factor[i] < 0.25f || request->factor[i] > 1.5f) return;
+        if (!isfinite(request->factor[i]) || request->factor[i] < 0.25f || request->factor[i] > (state.fullscreen?8.0f:1.5f)) return;
     }
     request->center[0] = center_world[0] * (1920.0f / width) + 960.0f;
     request->center[1] = 540.0f - center_world[1] * (1080.0f / height);
     request->correct_scale = true;
     request->zoom=state.zoom_enabled && state.zoom_valid && state.zoom_center_valid;
     if (request->zoom) {
-        request->zoom_factor=state.zoom_factor; request->icon_factor=state.icon_factor;
+        memcpy(request->zoom_factor,state.zoom_factor,sizeof request->zoom_factor);
+        request->icon_factor[0]=request->icon_factor[1]=state.icon_factor;
         memcpy(request->player_offset,state.zoom_offset,sizeof request->player_offset);
         memcpy(request->zoom_center,state.zoom_center,sizeof request->zoom_center);
     }
@@ -818,7 +842,7 @@ void overlay_enqueue(uint64_t owner, uint64_t description, uint64_t destination,
                 request.has_anchor=anchor && isfinite(anchor[0]) && isfinite(anchor[1]) &&
                     fabsf(anchor[0])<10000000 && fabsf(anchor[1])<10000000;
                 if (request.has_anchor) memcpy(request.anchor,anchor,sizeof request.anchor);
-                else request.icon_factor=request.zoom_factor; /* Keep native attachment if unavailable. */
+                else memcpy(request.icon_factor,request.zoom_factor,sizeof request.icon_factor); /* Keep native attachment if unavailable. */
             }
             if (caller == state.base+0xf63f20) {
                 request.zoom=false;
@@ -861,8 +885,8 @@ void overlay_consume(uint64_t owner, uint64_t address) {
                         if (request->zoom) {
                             float anchor=request->has_anchor?request->anchor[i]:mapped;
                             mapped=request->zoom_center[i]+
-                                (anchor-request->zoom_center[i]-request->player_offset[i])*request->zoom_factor+
-                                (mapped-anchor)*request->icon_factor;
+                                (anchor-request->zoom_center[i]-request->player_offset[i])*request->zoom_factor[i]+
+                                (mapped-anchor)*request->icon_factor[i];
                         }
                         position[i]=request->center[i]+(mapped-request->center[i])*request->factor[i];
                     }
@@ -870,7 +894,7 @@ void overlay_consume(uint64_t owner, uint64_t address) {
                     /* Dimensions are still reference-space integers here. Scale
                        icons, cone and mask once, preserving UVs and rotation. */
                     for (unsigned i = 0; i < 2; ++i) {
-                        int32_t scaled = (int32_t)lroundf(size[i] * request->factor[i] * (request->zoom ? request->icon_factor : 1.0f));
+                        int32_t scaled = (int32_t)lroundf(size[i] * request->factor[i] * (request->zoom ? request->icon_factor[i] : 1.0f));
                         size[i] = scaled > 0 ? scaled : 1;
                     }
                     if (state.host->mem_write(address + 0x18, size, sizeof size) != MT_OK) ++state.marker_errors;
@@ -948,15 +972,15 @@ void overlay_status(void) {
     if (!enter()) return;
     char message[384], zoom_message[256];
     snprintf(message,sizeof message,
-        "Minimap status: active=%d captured=%d ready=%d corner=%s title_id=%u title_applies=%llu title_writes=%llu errors(write/title/terrain/canvas/position/scale/markers/availability/composition/order)=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu",
-        state.active,state.valid,state.ready,corners[state.corner],state.title_id,
+        "Minimap status: active=%d captured=%d ready=%d fullscreen=%d corner=%s title_id=%u title_applies=%llu title_writes=%llu errors(write/title/terrain/canvas/position/scale/markers/availability/composition/order)=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu",
+        state.active,state.valid,state.ready,state.fullscreen,corners[state.corner],state.title_id,
         (unsigned long long)state.title_applies,(unsigned long long)state.title_writes,
         (unsigned long long)state.failures,(unsigned long long)state.title_errors,
         (unsigned long long)state.terrain_errors,0ull,
         (unsigned long long)state.position_errors,(unsigned long long)state.scale_errors,
         (unsigned long long)state.marker_errors,(unsigned long long)state.availability_errors,
         (unsigned long long)state.composition_errors,(unsigned long long)state.order_errors);
-    snprintf(zoom_message,sizeof zoom_message,"Minimap zoom: enabled=%d valid=%d offset=(%.3f,%.3f) uv_writes=%llu errors=%llu",state.zoom_enabled,state.zoom_valid,state.zoom_offset[0],state.zoom_offset[1],(unsigned long long)state.zoom_writes,(unsigned long long)state.zoom_errors);
+    snprintf(zoom_message,sizeof zoom_message,"Minimap zoom: enabled=%d valid=%d offset=(%.3f,%.3f) span_world=%.3f factors=(%.6f,%.6f) icon_factor=%.3f uv_writes=%llu errors=%llu",state.zoom_enabled,state.zoom_valid,state.zoom_offset[0],state.zoom_offset[1],state.zoom_span_world,state.zoom_factor[0],state.zoom_factor[1],state.icon_factor,(unsigned long long)state.zoom_writes,(unsigned long long)state.zoom_errors);
     bool requested = state.configured && !state.hidden;
     bool available = state.availability_known && state.outdoors && state.ready;
     bool active = state.active;

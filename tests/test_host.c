@@ -32,8 +32,10 @@ static const char *module_error(void) { return dlerror(); }
 
 struct MtMod { int unused; };
 struct MtHookCtx { uint64_t regs[34]; float vectors[32][4]; };
-static double map_zoom=1.75;
+static double map_view_distance=14400;
 static const char *zoom_shortcut="F10";
+static const char *fullscreen_shortcut="M";
+static bool fullscreen_down;
 typedef struct Hook { char name[64]; MtHookFn fn; void *user; } Hook;
 static Hook hooks[97];
 static unsigned nhooks, writes, guest_calls, register_writes, canvas_opens, canvas_closes, terrain_binds, terrain_restores;
@@ -298,7 +300,7 @@ static int config_bool(MtMod *m, const char *key) {
 }
 static double config_number(MtMod *m, const char *key) {
     (void)m;
-    if (!strcmp(key, "map_zoom")) return map_zoom;
+    if (!strcmp(key, "map_view_distance")) return map_view_distance;
     if (!strcmp(key, "map_scale")) return map_scale_percent;
     if (!strcmp(key, "position_x")) return manual_x;
     if (!strcmp(key, "position_y")) return manual_y;
@@ -312,11 +314,13 @@ static const char *config_string(MtMod *m, const char *key) {
     if (!strcmp(key, "snapshot_key")) return "F8";
     if (!strcmp(key, "toggle_key")) return "F9";
     if (!strcmp(key, "zoom_key")) return zoom_shortcut;
+    if (!strcmp(key, "fullscreen_key")) return fullscreen_shortcut;
     if (!strcmp(key, "map_corner")) return corner;
     assert(!"Unknown key setting"); return "";
 }
 static int key_down(MtMod *m, const char *key) {
     (void)m;
+    if (!strcmp(key, "M") || !strcmp(key, "F5")) return fullscreen_down;
     if (!strcmp(key, "F8")) return key_down_now;
     if (!strcmp(key, "F9")) return toggle_now;
     if (!strcmp(key, "F10") || !strcmp(key, "F6")) return zoom_key;
@@ -755,9 +759,44 @@ static void overlay_scenario(void) {
     invoke_ctx("map_enqueue", &queued);
     show_map = true; step(1180,false);
     assert(*(uint32_t *)mapped(widget + 0x98,4) == 9 && *(uint32_t *)mapped(queue + 0x98,4) == 10);
-    zoom_scenario=true; map_zoom=2;
-    float origin_zoom[2]={0,0}, extent_zoom[2]={1000,1000}, texture_zoom[2]={2000,2000};
-    float player_zoom[3]={100,0,200};
+
+    /* M changes only gameplay presentation; the frame fits90% of the viewport.
+       Centre the whole asymmetric title/border envelope, and ignore fine tuning. */
+    const uint32_t full_sizes[][2]={{1280,720},{1920,1080},{2560,1440},{3440,1440},{3840,2160},{720,1280}};
+    for(unsigned fi=0;fi<sizeof full_sizes/sizeof *full_sizes;++fi){
+        u32(HEAP+0x198048,full_sizes[fi][0]);u32(HEAP+0x19804c,full_sizes[fi][1]);
+        map_scale_percent=60;manual_offset=true;show_map=true;u32(widget+0xa4,0);
+        fullscreen_down=false;step(1170,false);put(HEAP+0x1180f4,unit_scale,8);invoke_ctx("map_native_update",&boundary);
+        float small_position[3],small_scale[2];memcpy(small_position,translation,12);memcpy(small_scale,scale,8);
+        fullscreen_down=true;step(1171,false);invoke_ctx("map_native_update",&boundary);
+        float fit=fminf(full_sizes[fi][0]*.90f/548,full_sizes[fi][1]*.90f/589);
+        assert(fabsf(scale[0]-fit)<0.0001f&&fabsf(scale[1]-fit)<0.0001f);
+        assert(fabsf(translation[0])<0.0001f&&fabsf(translation[1]+14.5f*fit)<0.0001f);
+        assert(548*scale[0]<=full_sizes[fi][0]*.90f+.01f&&589*scale[1]<=full_sizes[fi][1]*.90f+.01f);
+        step(1172,false);invoke_ctx("map_native_update",&boundary);assert(fabsf(scale[0]-fit)<.0001f); /* held-key debounce */
+        u32(widget+0xa4,3);step(1173,false);invoke_ctx("map_native_update",&boundary);assert(scale[0]==1&&scale[1]==1);
+        u32(widget+0xa4,0);step(1174,false);invoke_ctx("map_native_update",&boundary);assert(fabsf(scale[0]-fit)<.0001f);
+        fullscreen_down=false;step(1175,false);fullscreen_down=true;step(1176,false);invoke_ctx("map_native_update",&boundary);
+        assert(!memcmp(scale,small_scale,8)&&!memcmp(translation,small_position,12));
+        fullscreen_down=false;step(1177,false);
+    }
+    u32(HEAP+0x198048,1920);u32(HEAP+0x19804c,1080);
+    /* A replacement shortcut works; a normal menu ignores key presses. */
+    fullscreen_shortcut="F5";u32(widget+0xa4,3);fullscreen_down=true;step(1178,false);
+    u32(widget+0xa4,0);step(1179,false);invoke_ctx("map_native_update",&boundary);assert(fabsf(scale[0]-.6f)<.0001f);
+    fullscreen_down=false;step(1180,false);fullscreen_down=true;step(1181,false);invoke_ctx("map_native_update",&boundary);assert(scale[0]>1.5f);
+    fullscreen_down=false;step(1182,false);fullscreen_down=true;step(1183,false);invoke_ctx("map_native_update",&boundary);assert(fabsf(scale[0]-.6f)<.0001f);
+    fullscreen_down=false;fullscreen_shortcut="M";manual_offset=false;step(1184,false);
+
+    toggle_now=false;step(1184,false);
+    fullscreen_down=true;step(1185,false);invoke_ctx("map_native_update",&boundary);assert(scale[0]>1.5f);
+    fullscreen_down=false;toggle_now=true;step(1186,false);invoke_ctx("map_native_update",&boundary);assert(scale[0]==1);
+    toggle_now=false;step(1187,false);toggle_now=true;step(1188,false);invoke_ctx("map_native_update",&boundary);assert(fabsf(scale[0]-.6f)<.0001f);
+    toggle_now=false;step(1189,false);
+    puts("Fullscreen map: M/custom key debounce, centred90% envelope, small/large/ultrawide/portrait viewports, menu restore/resume and exact minimap restoration: PASS");
+    zoom_scenario=true; map_view_distance=12600;
+    float origin_zoom[2]={0,0}, extent_zoom[2]={25200,25200}, texture_zoom[2]={50400,50400};
+    float player_zoom[3]={2520,0,5040};
     put(widget+0xa8,origin_zoom,8);put(widget+0xb8,extent_zoom,8);put(widget+0xb0,texture_zoom,8);
     put(HEAP+0x1c1000,player_zoom,12);u64(HEAP+0x191010,MAIN+0x2e4084);
     MtHookCtx uv={0};uv.regs[0]=widget+0x30;uv.regs[1]=8;uv.regs[3]=HEAP+0x1c0028;uv.regs[MT_REG_SP]=HEAP+0x1c0000;
@@ -804,29 +843,72 @@ static void overlay_scenario(void) {
     queued.regs[30]=MAIN+0xf663e8;invoke_ctx("map_enqueue",&queued);put(destination,mapped(desc,0x70),0x70);invoke_ctx("map_consume",&consume);
     assert(fabsf(marker_result[0]-1019)<0.001f && fabsf(marker_result[1]-540)<0.001f);
     puts("Native Y inversion, distinct mask/widget centres, proportional cone/arrow offsets and remote-player separation: PASS");
+
+    fullscreen_down=true;step(1185,false);invoke_ctx("map_native_update",&zoom_attachment);float full_factor=*(float *)mapped(HEAP+0x1180f4,4);
+    assert(full_factor>1.5f);
+    put(desc+0x48,native_map_center,8);u32(desc+0x18,486);u32(desc+0x1c,486);u8(desc+0x6c,5);queued.regs[30]=MAIN+0xf63f20;invoke_ctx("map_enqueue",&queued);
+    float player_centre[2]={960+51.2f,500+102.4f};put(desc+0x48,player_centre,8);u32(desc+0x18,32);u32(desc+0x1c,40);u8(desc+0x6c,8);
+    queued.regs[30]=MAIN+0xf66540;invoke_ctx("map_enqueue",&queued);put(destination,mapped(desc,0x70),0x70);invoke_ctx("map_consume",&consume);
+    assert(fabsf(marker_result[0]-960)<.001f&&fabsf(marker_result[1]-(540+(500-540)*full_factor))<.002f);
+    assert(*(int32_t *)mapped(destination+0x18,4)==(int32_t)lroundf(32*1.5f*full_factor));
+    fullscreen_down=false;step(1186,false);fullscreen_down=true;step(1187,false);invoke_ctx("map_native_update",&zoom_attachment);
+    fullscreen_down=false;step(1188,false);assert(*(float *)mapped(HEAP+0x1180f4,4)==1);
+    puts("Fullscreen queued player marker: captured enlargement factors above150%, player centring and glyph scale: PASS");
+
     float zoom_mask[2]={960,500};put(desc+0x48,zoom_mask,8);u32(desc+0x18,486);u32(desc+0x1c,486);u8(desc+0x6c,5);
     queued.regs[30]=MAIN+0xf63f20;invoke_ctx("map_enqueue",&queued);put(destination,mapped(desc,0x70),0x70);invoke_ctx("map_consume",&consume);
     assert(marker_result[0]==960 && marker_result[1]==500 && *(int32_t *)mapped(destination+0x18,4)==486);
     /* Live slider values, clamping, nonfinite fallback and per-request snapshots. */
-    const double zoom_inputs[]={1,1.5,1.75,2.25,3,0,9,NAN};
-    const float zoom_expected[]={1,1.5,1.75,2.25,3,1,3,1.75};
+    const double zoom_inputs[]={25200,16800,14400,11200,8400,0,999999,NAN};
+    const float zoom_expected[]={1,1.5,1.75,2.25,3,3,1,1.75};
     uv.regs[2]=0;uv.regs[30]=MAIN+uv_returns[0];
     for (unsigned zi=0;zi<sizeof zoom_expected/sizeof *zoom_expected;++zi) {
-        map_zoom=zoom_inputs[zi];float z=zoom_expected[zi],g=1+(z-1)*0.5f;
+        map_view_distance=zoom_inputs[zi];float z=zoom_expected[zi],g=1+(z-1)*0.5f;
         invoke_ctx("map_zoom_uv",&uv);
         assert(fabsf(*(float *)mapped(uv.regs[3],4)-(0.55f-0.25f/z))<0.00001f);
         put(desc+0x48,zoom_mask,8);u32(desc+0x18,486);u32(desc+0x1c,486);
         queued.regs[30]=MAIN+0xf63f20;invoke_ctx("map_enqueue",&queued);
         put(desc+0x48,arrow_position,8);u32(desc+0x18,24);u32(desc+0x1c,24);
         queued.regs[30]=MAIN+0xf663e8;invoke_ctx("map_enqueue",&queued);
-        map_zoom=3.0; /* Queued work uses its captured factors. */
+        map_view_distance=8400; /* Queued work uses its captured factors. */
         put(destination,mapped(desc,0x70),0x70);invoke_ctx("map_consume",&consume);
         assert(fabsf(marker_result[0]-(960+10*z+26*g))<0.001f);
         assert(fabsf(marker_result[1]-(500+20*z))<0.001f);
         assert(*(int32_t *)mapped(destination+0x18,4)==(int32_t)lroundf(24*g));
     }
-    map_zoom=2;
-    puts("Live zoom slider 1x-3x, fractional values, clamping, reduced glyphs and captured request factors: PASS");
+
+    /* The same world separation and visible span must survive region/texture
+       size changes, including asymmetric extents and factors below one. */
+    const float consistent_extents[4][2]={{25200,25200},{12600,12600},{50400,50400},{6300,50400}};
+    const float consistent_textures[4][2]={{50400,50400},{25600,25600},{102400,102400},{25600,102400}};
+    map_view_distance=14400;
+    for(unsigned ci=0;ci<4;++ci){
+        put(widget+0xb8,consistent_extents[ci],8);put(widget+0xb0,consistent_textures[ci],8);
+        float corners[4][2];
+        for(unsigned v=0;v<4;++v){uv.regs[2]=v;uv.regs[30]=MAIN+uv_returns[v];invoke_ctx("map_zoom_uv",&uv);memcpy(corners[v],mapped(uv.regs[3],8),8);}
+        assert(fabsf((corners[1][0]-corners[0][0])*consistent_textures[ci][0]-14400)<0.02f);
+        assert(fabsf((corners[2][1]-corners[0][1])*consistent_textures[ci][1]-14400)<0.02f);
+        put(desc+0x48,zoom_mask,8);u32(desc+0x18,486);u32(desc+0x1c,486);u8(desc+0x6c,5);
+        queued.regs[30]=MAIN+0xf63f20;invoke_ctx("map_enqueue",&queued);
+        float local_player[2]={960+player_zoom[0]/consistent_extents[ci][0]*512,500+player_zoom[2]/consistent_extents[ci][1]*512};
+        float displaced[2]={local_player[0]+1000/consistent_extents[ci][0]*512,local_player[1]+1000/consistent_extents[ci][1]*512};
+        put(desc+0x48,displaced,8);u32(desc+0x18,32);u32(desc+0x1c,40);u8(desc+0x6c,8);
+        queued.regs[30]=MAIN+0xf66540;invoke_ctx("map_enqueue",&queued);
+        put(destination,mapped(desc,0x70),0x70);invoke_ctx("map_consume",&consume);
+        assert(fabsf(marker_result[0]-(960+512.0f*1000/14400))<0.002f);
+        assert(fabsf(marker_result[1]-(500+512.0f*1000/14400))<0.002f);
+        assert(*(int32_t *)mapped(destination+0x18,4)==44&&*(int32_t *)mapped(destination+0x1c,4)==55);
+        /* Camera cone stays attached to the player at the same glyph scale. */
+        float cone_here[2]={local_player[0],local_player[1]+64};put(desc+0x48,cone_here,8);
+        queued.vectors[10][0]=local_player[0];queued.vectors[9][0]=local_player[1];queued.regs[30]=MAIN+0xf6455c;
+        invoke_ctx("map_enqueue",&queued);put(destination,mapped(desc,0x70),0x70);invoke_ctx("map_consume",&consume);
+        assert(fabsf(marker_result[0]-960)<0.002f&&fabsf(marker_result[1]-(500+64*1.375f))<0.002f);
+    }
+    puts("Consistent zoom: equal world coverage, world-distance marker alignment, stable glyph sizes and cone attachment across small/large/asymmetric regions and texture sizes: PASS");
+    put(widget+0xb8,extent_zoom,8);put(widget+0xb0,texture_zoom,8);
+    uv.regs[2]=0;uv.regs[30]=MAIN+uv_returns[0];map_view_distance=12600;invoke_ctx("map_zoom_uv",&uv);
+    map_view_distance=12600;
+    puts("Live viewing-distance slider, bounds, nonfinite fallback, reduced glyphs and captured request factors: PASS");
     put(desc,saved_description,sizeof saved_description);
     puts("Zoomed player/other markers, 1.5x icon dimensions and stationary native mask: PASS");
     unsigned uv_writes=writes;
@@ -836,30 +918,30 @@ static void overlay_scenario(void) {
     uv.regs[3]=HEAP+0x1c0028;u32(widget+0xa4,3);invoke_ctx("map_zoom_uv",&uv);assert(writes==uv_writes);
     u32(widget+0xa4,0);
     /* Moving the player moves the crop smoothly without integer rounding. */
-    player_zoom[0]=110.25f;put(HEAP+0x1c1000,player_zoom,12);
+    player_zoom[0]=2778.3f;put(HEAP+0x1c1000,player_zoom,12);
     invoke_ctx("map_zoom_uv",&uv);
     assert(fabsf(*(float *)mapped(uv.regs[3],4)-0.430125f)<0.00001f);
     support_status=true;extended_log=true;step(1180,false);
-    map_zoom=1.5;player_zoom[0]=700;put(HEAP+0x1c1000,player_zoom,12);
+    map_view_distance=16800;player_zoom[0]=17640;put(HEAP+0x1c1000,player_zoom,12);
     uv_writes=writes;invoke_ctx("map_zoom_uv",&uv);assert(writes==uv_writes+1);
     step(1180,true);assert(saw_crop_rejection);
-    step(1180,false);map_zoom=2;invoke_ctx("map_zoom_uv",&uv);assert(writes==uv_writes+2);
+    step(1180,false);map_view_distance=12600;invoke_ctx("map_zoom_uv",&uv);assert(writes==uv_writes+2);
     step(1180,true);assert(saw_applied);
     /* Full four-vertex crop beyond each texture edge retains its width and
        follows both axes without clamping individual UVs or distorting terrain. */
-    const float edge_positions[4][3]={{1800,0,0},{-1800,0,0},{0,0,1800},{0,0,-1800}};
+    const float edge_positions[4][3]={{45360,0,0},{-45360,0,0},{0,0,45360},{0,0,-45360}};
     for(unsigned edge=0;edge<4;++edge) {
         put(HEAP+0x1c1000,edge_positions[edge],12);
         for(unsigned v=0;v<4;++v) {
             uv.regs[2]=v;uv.regs[30]=MAIN+uv_returns[v];
             invoke_ctx("map_zoom_uv",&uv);float *value=mapped(uv.regs[3],8);
-            float ex=0.5f+edge_positions[edge][0]/2000+(v&1?0.125f:-0.125f);
-            float ey=0.5f+edge_positions[edge][2]/2000+(v&2?0.125f:-0.125f);
+            float ex=0.5f+edge_positions[edge][0]/50400+(v&1?0.125f:-0.125f);
+            float ey=0.5f+edge_positions[edge][2]/50400+(v&2?0.125f:-0.125f);
             assert(fabsf(value[0]-ex)<0.00001f && fabsf(value[1]-ey)<0.00001f);
         }
     }
     uv.regs[2]=0;uv.regs[30]=MAIN+uv_returns[0];
-    player_zoom[0]=110.25f;put(HEAP+0x1c1000,player_zoom,12);
+    player_zoom[0]=2778.3f;put(HEAP+0x1c1000,player_zoom,12);
     MtHookCtx bad_texture={0};bad_texture.regs[24]=0x800000008ull;
     unsigned no_writes=writes,no_calls=guest_calls;
     /* Known Pokemon caller: correlate helper to resource through the exact

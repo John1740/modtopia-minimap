@@ -13,7 +13,7 @@
 typedef struct {uint64_t token,payload,manager,descriptor;uint32_t type;unsigned wrapper_ok,source_ok,descriptor_ok;} Texture;
 typedef struct {uint64_t address,generation,resets;} Owner;
 typedef struct {uint64_t owner,address,frame,first[2];} Request;
-typedef struct {uint64_t sequence,frame,owner,request,generation,count,capacity,index,asset_key;unsigned map;Texture texture;} Bind;
+typedef struct {uint64_t sequence,frame,owner,request,generation,count,capacity,index,asset_key;unsigned map;bool texture_snapshot;Texture texture;} Bind;
 typedef struct {uint64_t address,token,frame,context,root,copy_from,serial,header[2];unsigned depth,geometry;Bind bind;} Command;
 typedef struct {uint64_t frame,owner,generation,kind,count;} Reset;
 typedef struct {uint64_t frame,batch,index,record,token,result,output,binding_record,generation_now,expected_manager,root,copy_from;unsigned depth,output_ok,command_match,bind_known,payload_changed,descriptor_changed;Bind bind;Texture texture;} Sample;
@@ -107,16 +107,21 @@ int lifetime_hook(MtHookCtx *ctx,void *user){
         native_cache_bind(ctx);
         uint64_t owner=host->reg_get(ctx,20),request=host->reg_get(ctx,19),token=host->reg_get(ctx,1);
         if(!lock())return MT_CONTINUE;Owner *o=owner_at(owner,false);uint64_t generation=o?o->generation:0;unlock();if(!o)return MT_CONTINUE;
-        Bind b={.frame=f,.owner=owner,.request=request,.generation=generation};b.texture=texture_at(token);
-        b.asset_key=ptr(request+8);b.count=ptr(owner+0x2cb0);b.capacity=ptr(owner+0x2cb8);uint64_t cache=ptr(owner+0x2ca8);
-        b.index=cache&&token>=cache&&(token-cache)%32==0?(token-cache)/32:UINT64_MAX;
+        Bind b={.frame=f,.owner=owner,.request=request,.generation=generation,.index=UINT64_MAX};
+        /* Guard provenance is always recorded. Full texture/count snapshots
+           explain incidents but are not used to admit or reject a draw. */
+        b.texture.token=token;b.asset_key=ptr(request+8);
+        if(atomic_load_explicit(&detailed,memory_order_relaxed)){
+            b.texture=texture_at(token);b.texture_snapshot=true;b.count=ptr(owner+0x2cb0);b.capacity=ptr(owner+0x2cb8);uint64_t cache=ptr(owner+0x2ca8);
+            b.index=cache&&token>=cache&&(token-cache)%32==0?(token-cache)/32:UINT64_MAX;
+        }
         b.map=consuming.map&&consuming.owner==owner&&consuming.request==request&&consuming.frame==f&&sp<=UINT64_MAX-0xb0&&sp+0xb0==consuming.stack;
         combined_bind(ctx,b.map!=0);
         if(!lock())return MT_CONTINUE;b.sequence=++sequence;++bind_count;binds[(token>>5)&127]=b;unlock();
     }else if(kind==5||kind==6){
-        uint64_t a=host->reg_get(ctx,kind==5?19:0),count=ptr(a+0x2cb0);
+        uint64_t a=host->reg_get(ctx,kind==5?19:0),count=0;bool detail=atomic_load_explicit(&detailed,memory_order_relaxed);if(detail)count=ptr(a+0x2cb0);
         if(!lock())return MT_CONTINUE;Owner *o=owner_at(a,false);
-        if(o){++o->generation;++o->resets;++reset_count;resets[reset_next++%16]=(Reset){.frame=f,.owner=a,.generation=o->generation,.kind=kind,.count=count};}unlock();
+        if(o){++o->generation;++o->resets;++reset_count;if(detail)resets[reset_next++%16]=(Reset){.frame=f,.owner=a,.generation=o->generation,.kind=kind,.count=count};}unlock();
     }else if(kind==7){
         uint64_t address=host->reg_get(ctx,8),token=host->reg_get(ctx,19);
         uint64_t header[2]={0};if(!rd(address,header,sizeof header)||(uint32_t)header[0]!=5||header[1]!=token)return MT_CONTINUE;
@@ -163,8 +168,8 @@ int lifetime_hook(MtHookCtx *ctx,void *user){
 }
 static void log_sample(const Sample *s){
     char line[1500];const Texture *t=&s->texture;const Bind *b=&s->bind;
-    snprintf(line,sizeof line,"LifetimeTrace lookup frame=%llu batch=%llx index=%llu record=%llx token=%llx type=%u wrapper_ok=%u payload=%llx manager=%llx source_ok=%u descriptor=%llx descriptor_ok=%u expected_manager=%llx native_output=%llx output_ok=%u native_result=%llx binding_record=%llx match=%u known=%u map=%u owner=%llx request=%llx bind_seq=%llu bind_frame=%llu generation=%llu generation_now=%llu cache_count=%llu capacity=%llu cache_index=%llu created_payload=%llx created_descriptor=%llx payload_changed=%u descriptor_changed=%u root=%llx copy_from=%llx copy_depth=%u asset_key=%llx",
-      U(s->frame),U(s->batch),U(s->index),U(s->record),U(s->token),t->type,t->wrapper_ok,U(t->payload),U(t->manager),t->source_ok,U(t->descriptor),t->descriptor_ok,U(s->expected_manager),U(s->output),s->output_ok,U(s->result),U(s->binding_record),s->command_match,s->bind_known,b->map,U(b->owner),U(b->request),U(b->sequence),U(b->frame),U(b->generation),U(s->generation_now),U(b->count),U(b->capacity),U(b->index),U(b->texture.payload),U(b->texture.descriptor),s->payload_changed,s->descriptor_changed,U(s->root),U(s->copy_from),s->depth,U(b->asset_key));
+    snprintf(line,sizeof line,"LifetimeTrace lookup frame=%llu batch=%llx index=%llu record=%llx token=%llx type=%u wrapper_ok=%u payload=%llx manager=%llx source_ok=%u descriptor=%llx descriptor_ok=%u expected_manager=%llx native_output=%llx output_ok=%u native_result=%llx binding_record=%llx match=%u known=%u map=%u owner=%llx request=%llx bind_seq=%llu bind_frame=%llu generation=%llu generation_now=%llu cache_count=%llu capacity=%llu cache_index=%llu created_payload=%llx created_descriptor=%llx bind_texture_snapshot=%u payload_changed=%u descriptor_changed=%u root=%llx copy_from=%llx copy_depth=%u asset_key=%llx",
+      U(s->frame),U(s->batch),U(s->index),U(s->record),U(s->token),t->type,t->wrapper_ok,U(t->payload),U(t->manager),t->source_ok,U(t->descriptor),t->descriptor_ok,U(s->expected_manager),U(s->output),s->output_ok,U(s->result),U(s->binding_record),s->command_match,s->bind_known,b->map,U(b->owner),U(b->request),U(b->sequence),U(b->frame),U(b->generation),U(s->generation_now),U(b->count),U(b->capacity),U(b->index),U(b->texture.payload),U(b->texture.descriptor),b->texture_snapshot,s->payload_changed,s->descriptor_changed,U(s->root),U(s->copy_from),s->depth,U(b->asset_key));
     host->log(self,MT_LOG_INFO,line);
 }
 void lifetime_lookup(MtHookCtx *ctx){
@@ -177,7 +182,7 @@ void lifetime_lookup(MtHookCtx *ctx){
     uint64_t parent=ptr(s.batch+8);s.expected_manager=parent?ptr(parent+0xd8):0;
     if(rendering.stack==sp&&rendering.batch==s.batch&&rendering.frame==f&&rendering.token==s.token){s.binding_record=rendering.record;s.command_match=rendering.match;s.bind=rendering.bind;s.root=rendering.root;s.copy_from=rendering.copy_from;s.depth=rendering.depth;}
     s.bind_known=s.command_match!=0&&s.bind.sequence!=0;
-    if(s.bind_known){s.payload_changed=s.texture.payload!=s.bind.texture.payload;s.descriptor_changed=s.texture.descriptor!=s.bind.texture.descriptor;}
+    if(s.bind_known&&s.bind.texture_snapshot){s.payload_changed=s.texture.payload!=s.bind.texture.payload;s.descriptor_changed=s.texture.descriptor!=s.bind.texture.descriptor;}
     if(!lock())return;Owner *o=owner_at(s.bind.owner,false);s.generation_now=o?o->generation:UINT64_MAX;
     ++lookup_count;if(s.bind_known&&s.bind.map){++match_count;if(s.command_match==1)++exact_matches;}
     unsigned bucket=s.bind_known&&s.bind.map?1:0;samples[bucket][sample_next[bucket]++%16]=s;unlock();
@@ -235,11 +240,11 @@ static int guard_draw(MtHookCtx *ctx){
     }
     if(result==MT_OK)atomic_store(&notice_pending,1);
     if(emit){
-        char line[700];snprintf(line,sizeof line,"MinimapGuard incident frame=%llu reason=%s skip_succeeded=%d reg_result=%d record=%llx binding=%llx token=%llx owner=%llx request=%llx asset_key=%llx root=%llx copy_from=%llx depth=%u bind_seq=%llu generation=%llu",
-            U(f),reason,result==MT_OK,result,U(record),U(rendering.record),U(token),U(c.bind.owner),U(c.bind.request),U(c.bind.asset_key),U(c.root),U(c.copy_from),c.depth,U(c.bind.sequence),U(c.bind.generation));host->log(self,MT_LOG_WARN,line);
+        char line[900];snprintf(line,sizeof line,"MinimapGuard incident frame=%llu reason=%s skip_succeeded=%d reg_result=%d record=%llx binding=%llx token=%llx owner=%llx request=%llx asset_key=%llx root=%llx copy_from=%llx depth=%u bind_seq=%llu generation=%llu current_payload=%llx current_descriptor=%llx current_manager=%llx expected_manager=%llx",
+            U(f),reason,result==MT_OK,result,U(record),U(rendering.record),U(token),U(c.bind.owner),U(c.bind.request),U(c.bind.asset_key),U(c.root),U(c.copy_from),c.depth,U(c.bind.sequence),U(c.bind.generation),U(t.payload),U(t.descriptor),U(t.manager),U(manager));host->log(self,MT_LOG_WARN,line);
         if(atomic_load(&detailed)){
         Sample s={.frame=f,.batch=batch,.index=host->reg_get(ctx,27),.record=record,.token=token,.binding_record=rendering.record,.command_match=1,.bind_known=1,.bind=c.bind,.texture=t,.root=c.root,.copy_from=c.copy_from,.depth=c.depth,.expected_manager=manager,.generation_now=c.bind.generation};
-        s.payload_changed=t.payload!=c.bind.texture.payload;s.descriptor_changed=t.descriptor!=c.bind.texture.descriptor;log_sample(&s);
+        s.payload_changed=c.bind.texture_snapshot&&t.payload!=c.bind.texture.payload;s.descriptor_changed=c.bind.texture_snapshot&&t.descriptor!=c.bind.texture.descriptor;log_sample(&s);
         uint64_t raw[8]={0};unsigned readable=rd(t.payload,raw,sizeof raw);
         snprintf(line,sizeof line,"MinimapGuard view ptr=%llx readable=%u words=%llx,%llx,%llx,%llx,%llx,%llx,%llx,%llx",U(t.payload),readable,U(raw[0]),U(raw[1]),U(raw[2]),U(raw[3]),U(raw[4]),U(raw[5]),U(raw[6]),U(raw[7]));host->log(self,MT_LOG_INFO,line);
         }

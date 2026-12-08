@@ -1,6 +1,6 @@
 id = "minimap"
 name = "Minimap"
-version = "0.2.4"
+version = "0.3.0"
 authors = ["John"]
 description = "Outdoor minimap with player-follow zoom, adjustable size and corner placement. No network access."
 license = "MIT"
@@ -34,14 +34,14 @@ label = "Show all Pokemon"
 description = "Show Pokemon on the minimap even when they do not have an active request."
 
 [[settings]]
-key = "map_zoom"
+key = "map_view_distance"
 type = "number"
-min = 1
-max = 3
-step = 0.25
-default = 1.75
-label = "Map zoom"
-description = "Magnification in the zoomed view. The minimap frame stays the same size."
+min = 8400
+max = 25200
+step = 100
+default = 14400
+label = "Viewing distance"
+description = "How much of the world the minimap shows. Smaller values zoom in."
 
 [[settings]]
 key = "map_corner"
@@ -87,7 +87,14 @@ key = "zoom_key"
 type = "key"
 default = "F10"
 label = "Toggle zoom"
-description = "Switch between the full map and the player-centred zoomed view. Starts zoomed."
+description = "Switch between the full region map and the player-centred view. Starts player-centred."
+
+[[settings]]
+key = "fullscreen_key"
+type = "key"
+default = "M"
+label = "Toggle fullscreen map"
+description = "Switch between the minimap and a larger, centred map."
 
 [[settings]]
 key = "extended_log"
