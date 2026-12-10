@@ -1,6 +1,6 @@
 id = "minimap"
 name = "Minimap"
-version = "0.4.0"
+version = "0.4.1"
 authors = ["John"]
 description = "Outdoor minimap and full map with an optional block-by-block terrain view drawn from the game's own data. Adjustable size, viewing distance and corner placement. No network access."
 license = "MIT"

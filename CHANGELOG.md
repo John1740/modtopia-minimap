@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1
+
+- Fix the block-by-block minimap and the full map never appearing when the game had not loaded part of the explored island. That part now stays blank until it loads, then fills in.
+
 ## 0.4.0
 
 - Add the block-by-block map: ground, water and lava from the game's block tables, objects as their item icons, fences and railings as connected lines, border tiles as edges, and roofs, steps, bridges and paths as top views turned the way they were placed. It updates within a few frames when you build or pick something up.
@@ -7,7 +11,6 @@
 - New setting *Minimap terrain*: Block-by-block (default) or Native, the game's own map picture.
 - The minimap is always player-centred; the F10 zoom toggle is removed. The default viewing distance is now 10,000 (saved values are kept).
 - The map artwork is built once from your local game files and cached (about 5 MB); an update that changes it replaces the old cache file instead of adding another.
-- If the game has not loaded part of the explored island, the map still appears: that part stays blank until it loads, then fills in.
 - Linux builds are included but untested for this release.
 - This remains a beta.
 
