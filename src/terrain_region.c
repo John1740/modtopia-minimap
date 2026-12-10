@@ -225,21 +225,37 @@ static bool slot_ready(uint64_t backing) {
     uint8_t ready = 0;
     return read_at(backing + SLOT_READY, &ready, 1) && ready;
 }
+/* AREA TEST BUILD: the 1..5 area limit is lifted for layer 1 so that Palette Town,
+   Cloud Islands and Dream Islands are attempted. Every rejection names its reason
+   so a test log shows where an unsupported area stops. */
+static const char *scope_reason;
+static uint8_t scope_stage;
+
 static bool get_scope(Scope *s) {
     uint64_t game = ptr(main_base + 0x3561710), ui = ptr(main_base + 0x3561780);
     uint64_t map = ui ? ptr(ui + 0x1200) : 0;
     uint8_t stage = 0;
     uint32_t available = 0;
     *s = (Scope){.map = map};
-    if (!game || !map || !read_at(game + 0x18, &stage, 1) ||
-        !read_at(game + 0x8c, &available, sizeof available) || !available ||
-        !read_at(map + 0xc, &s->area, 1) || !read_at(map + 0xd, &s->layer, 1) ||
-        stage != s->area || s->area < 1 || s->area > 5 || s->layer < 1 || s->layer > 2 ||
-        !read_at(map + MAP_FLAGS, s->flags, sizeof s->flags) ||
-        !ptr(map + 0x63bd0) || !ptr(map + 0x63bd8)) return false;
+    scope_stage = 0;
+    if (!game) { scope_reason = "no game state"; return false; }
+    if (!map) { scope_reason = "no map object"; return false; }
+    if (!read_at(game + 0x18, &stage, 1)) { scope_reason = "stage unreadable"; return false; }
+    scope_stage = stage;
+    if (!read_at(game + 0x8c, &available, sizeof available) || !available) {
+        scope_reason = "game not available"; return false;
+    }
+    if (!read_at(map + 0xc, &s->area, 1) || !read_at(map + 0xd, &s->layer, 1)) {
+        scope_reason = "map area unreadable"; return false;
+    }
+    if (stage != s->area) { scope_reason = "map area differs from stage"; return false; }
+    if (s->area < 1) { scope_reason = "area zero"; return false; }
+    if (s->layer < 1 || s->layer > 2) { scope_reason = "layer out of range"; return false; }
+    if (!read_at(map + MAP_FLAGS, s->flags, sizeof s->flags)) { scope_reason = "map flags unreadable"; return false; }
+    if (!ptr(map + 0x63bd0) || !ptr(map + 0x63bd8)) { scope_reason = "map buffers missing"; return false; }
     s->ceiling = 128;
     if (s->layer == 2) {
-        if (s->area != 3 && s->area != 5) return false;
+        if (s->area != 3 && s->area != 5) { scope_reason = "second layer only checked in areas 3 and 5"; return false; }
         uint64_t params = ptr(main_base + 0x36ca678);
         uint64_t table = params ? ptr(params + 0x18) : 0;
         s->ceiling = table ? word(table + (s->area == 5 ? 0x398 : 0x150)) & 255 : 0;
@@ -247,7 +263,11 @@ static bool get_scope(Scope *s) {
     s->world = ptr(main_base + 0x34efc98);
     s->saved = ptr(main_base + 0x3561930);
     s->mode = word(game + 0x24);
-    return s->world && s->saved && s->ceiling && s->ceiling <= 128;
+    if (!s->world) { scope_reason = "no world"; return false; }
+    if (!s->saved) { scope_reason = "no saved data"; return false; }
+    if (!s->ceiling || s->ceiling > 128) { scope_reason = "ceiling out of range"; return false; }
+    scope_reason = NULL;
+    return true;
 }
 
 static bool same_scope(const Scope *a, const Scope *b) {
@@ -262,14 +282,21 @@ static bool call(unsigned offset, MtCall *args) {
 
 /* 0x6005b0 at cell (0,0) returns the first four-byte record.
    The 0x600684 slab view used at main+0x10479c0 starts eight bytes earlier. */
+/* AREA TEST BUILD: why the last begin_live attempt stopped, for the diagnostic line. */
+static const char *begin_reason;
+static int16_t begin_bounds[4];
+static unsigned begin_explored, begin_override;
+
 static bool map_rect(const Scope *s, uint64_t *records, int *cell_x, int *cell_z, unsigned *cells) {
     MtCall args = {.x = {s->saved + 0x4a5428, s->area, (uint64_t)s->layer << 32}};
     int16_t bounds[4];
-    if (!call(0x6005b0, &args) || !args.x[0] ||
-        !read_at(args.x[0] + 0x40000, bounds, sizeof bounds)) return false;
+    memset(begin_bounds, 0, sizeof begin_bounds);
+    if (!call(0x6005b0, &args) || !args.x[0]) { begin_reason = "no map records for this area"; return false; }
+    if (!read_at(args.x[0] + 0x40000, bounds, sizeof bounds)) { begin_reason = "map bounds unreadable"; return false; }
+    memcpy(begin_bounds, bounds, sizeof bounds);
     int width = bounds[2] - bounds[0], height = bounds[3] - bounds[1];
     if (width <= 0 || height <= 0 || bounds[0] < 0 || bounds[1] < 0 ||
-        bounds[2] > 256 || bounds[3] > 256) return false;
+        bounds[2] > 256 || bounds[3] > 256) { begin_reason = "map bounds empty or out of range"; return false; }
     memcpy(exporting.bounds, bounds, sizeof bounds);
     *cells = width < 64 && height < 64 ? 64 : 128;
     *cell_x = (bounds[0] + bounds[2]) / 2 - (int)*cells / 2;
@@ -285,10 +312,15 @@ static bool export_mask(const Scope *s, uint64_t records, int cell_x, int cell_z
     size_t count = (size_t)(end - first);
     uint16_t row[MAP_MAX_CELLS * 2];
     bool override = s->flags[0] || s->flags[1] || s->flags[2];
+    begin_override = override;
+    begin_explored = 0;
     for (unsigned z = 0; z < cells; ++z) {
         int cz = cell_z + (int)z;
         if (cz < 0 || cz >= 256) continue;
-        if (!read_at(records + 4 * (cz * 256 + first), row, count * 4)) return false;
+        if (!read_at(records + 4 * (cz * 256 + first), row, count * 4)) {
+            begin_reason = "exploration records unreadable";
+            return false;
+        }
         for (size_t x = 0; x < count; ++x)
             {
             int cx = first + (int)x;
@@ -296,6 +328,7 @@ static bool export_mask(const Scope *s, uint64_t records, int cell_x, int cell_z
                           cz >= exporting.bounds[1] && cz < exporting.bounds[3];
             exporting.explored[z * cells + (unsigned)(first - cell_x) + x] =
                 (row[2 * x] & 0x8000) || (override && inside);
+            begin_explored += exporting.explored[z * cells + (unsigned)(first - cell_x) + x];
         }
     }
     return true;
@@ -331,6 +364,8 @@ static void cancel_capture(uint64_t frame, const char *reason) {
 static bool begin_live(const Scope *scope) {
     int cell_x, cell_z;
     uint64_t records;
+    begin_reason = NULL;
+    begin_explored = begin_override = 0;
     if (!map_rect(scope, &records, &cell_x, &cell_z, &exporting.cells)) return false;
     memset(exporting.explored, 0, sizeof exporting.explored);
     if (!export_mask(scope, records, cell_x, cell_z, exporting.cells)) return false;
@@ -339,11 +374,14 @@ static bool begin_live(const Scope *scope) {
     live_collection = ptr(scope->world + OBJECT_COLLECTION);
     live_pool = ptr(main_base + OBJECT_POOL_BASE);
     live_handle_end = live_collection ? word(live_collection + OBJECT_COUNT) : 0;
-    if (!live_table || !live_voxels || !live_collection || !live_pool ||
-        !live_handle_end || live_handle_end > OBJECT_CAPACITY) return false;
+    if (!live_table || !live_voxels) { begin_reason = "voxel tables missing"; return false; }
+    if (!live_collection || !live_pool || !live_handle_end || live_handle_end > OBJECT_CAPACITY) {
+        begin_reason = "object tables missing";
+        return false;
+    }
 
     LiveMap *map = calloc(1, sizeof *map);
-    if (!map) return false;
+    if (!map) { begin_reason = "out of memory"; return false; }
     *map = (LiveMap){.area = scope->area, .layer = scope->layer, .ceiling = scope->ceiling,
                      .x = cell_x * 8, .z = cell_z * 8, .side = exporting.cells * 8,
                      .min_x = WORLD_SIDE, .min_z = WORLD_SIDE, .generation = snapshot_generation()};
@@ -365,6 +403,7 @@ static bool begin_live(const Scope *scope) {
         if (map->chunks[i].visible) ++expected_chunks;
     }
     if (!expected_chunks) {
+        begin_reason = "no explored chunks";
         live_map_free(map);
         live_capture = NULL;
         return false;
@@ -698,6 +737,25 @@ static void advance_live(const Scope *scope, uint64_t frame) {
     } else cancel_capture(frame, "could not start renderer");
 }
 
+/* One "LiveMap area" line each time the stage, map area, layer or outcome
+   changes, so a single visit to an area shows how far the capture got there. */
+static struct { uint8_t stage, area, layer; const char *reason; bool valid; } area_status;
+
+static void area_note(uint8_t stage, uint8_t area, uint8_t layer, const char *reason) {
+    if (area_status.valid && area_status.stage == stage && area_status.area == area &&
+        area_status.layer == layer && area_status.reason == reason) return;
+    area_status.valid = true;
+    area_status.stage = stage;
+    area_status.area = area;
+    area_status.layer = layer;
+    area_status.reason = reason;
+    if (!stage) return; /* title screen and loading: nothing to report */
+    log_line("LiveMap area stage=%u area=%u layer=%u result=%s bounds=%d,%d..%d,%d explored_cells=%u override=%u",
+             stage, area, layer, reason ? reason : "capture started",
+             begin_bounds[0], begin_bounds[1], begin_bounds[2], begin_bounds[3],
+             begin_explored, begin_override);
+}
+
 void terrain_region_frame(uint64_t frame) {
     if (!qualified) return;
     bool pressed = api->key_down(mod, "F7") > 0;
@@ -708,6 +766,9 @@ void terrain_region_frame(uint64_t frame) {
     audit_pressed = pressed;
     Scope scope;
     if (!get_scope(&scope)) {
+        memset(begin_bounds, 0, sizeof begin_bounds);
+        begin_explored = begin_override = 0;
+        area_note(scope_stage, scope.area, scope.layer, scope_reason);
         if (last_scope.world) {
             cancel_capture(frame, "terrain scope lost");
             snapshot_invalidate();
@@ -747,7 +808,9 @@ void terrain_region_frame(uint64_t frame) {
     }
     if (frame < next_attempt || !snapshot_can_render()) return;
     if (live_capture) { advance_live(&scope, frame); return; }
-    if (!begin_live(&scope)) {
+    bool began = begin_live(&scope);
+    area_note(scope_stage, scope.area, scope.layer, began ? NULL : begin_reason);
+    if (!began) {
         next_attempt = frame + 120;
         log_line("LiveMap readiness retry area=%u layer=%u: map bounds, exploration or object tables unavailable",
                  scope.area, scope.layer);

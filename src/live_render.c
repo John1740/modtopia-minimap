@@ -423,10 +423,54 @@ static void draw_objects(const Raster *r) {
     free(keys);
 }
 
-static void fill_background(const LiveRectangle *t) {
-    for (size_t i = 0; i < (size_t)t->width * t->height; ++i) {
-        uint8_t *p = t->rgba + 4*i;
-        p[0] = 20; p[1] = 26; p[2] = 36; p[3] = 255;
+/* Sparkling Skylands (area 4) floats in the sky: where no block is drawn, show
+   sky and clouds instead of the dark background. Area 4 is inferred: the
+   Skylands worked when only areas 1-5 were captured, 1-3 are known, and 5 is
+   the other area with a lower level (Bubbly Basin). The pattern depends only on the
+   texture position, so redrawn patches line up with the rest of the map. It is
+   evaluated once per 4x4 pixel group, which gives soft blocky clouds that suit
+   the block art and keeps a full 4096x4096 fill cheap. */
+enum { SKY_AREA = 4, CLOUD_GROUP = 4 };
+
+static float cloud_lattice(int x, int z) {
+    uint32_t h = (uint32_t)x * 0x8da6b343u ^ (uint32_t)z * 0xd8163841u;
+    h ^= h >> 15; h *= 0x2c1b3c6du; h ^= h >> 12; h *= 0x297a2d39u; h ^= h >> 15;
+    return (float)(h & 0xffff) / 65535.f;
+}
+
+static float cloud_value(int x, int z, int cell) {
+    int cx = x / cell, cz = z / cell;
+    float fx = (float)(x % cell) / (float)cell, fz = (float)(z % cell) / (float)cell;
+    fx = fx * fx * (3 - 2 * fx); fz = fz * fz * (3 - 2 * fz);
+    float top = cloud_lattice(cx, cz) + (cloud_lattice(cx + 1, cz) - cloud_lattice(cx, cz)) * fx;
+    float bottom = cloud_lattice(cx, cz + 1) + (cloud_lattice(cx + 1, cz + 1) - cloud_lattice(cx, cz + 1)) * fx;
+    return top + (bottom - top) * fz;
+}
+
+static void cloud_colour(int gx, int gz, uint8_t out[3]) {
+    /* Coordinates are 4x4 pixel groups; the largest cell is about 12-19 blocks wide. */
+    float n = .55f * cloud_value(gx, gz, 48) + .30f * cloud_value(gx + 977, gz + 331, 20) +
+              .15f * cloud_value(gx + 113, gz + 719, 8);
+    /* Deep sky with sparse, muted clouds, so the pale island terrain stays readable. */
+    static const uint8_t steps[4][3] = {{58, 100, 156}, {76, 118, 172}, {100, 138, 188}, {126, 160, 204}};
+    unsigned level = n < .56f ? 0 : n < .61f ? 1 : n < .66f ? 2 : 3;
+    memcpy(out, steps[level], 3);
+}
+
+static void fill_background(const Raster *r) {
+    const LiveRectangle *t = &r->target;
+    bool sky = r->map->area == SKY_AREA;
+    for (unsigned j = 0; j < t->height; ++j) {
+        uint8_t colour[3] = {20, 26, 36};
+        int last = -1;
+        for (unsigned i = 0; i < t->width; ++i) {
+            uint8_t *p = t->rgba + ((size_t)j * t->width + i) * 4;
+            if (sky) {
+                int gx = (int)((t->x + i) / CLOUD_GROUP), gz = (int)((t->z + j) / CLOUD_GROUP);
+                if (gx != last) { cloud_colour(gx, gz, colour); last = gx; }
+            }
+            p[0] = colour[0]; p[1] = colour[1]; p[2] = colour[2]; p[3] = 255;
+        }
     }
 }
 
@@ -464,7 +508,7 @@ LiveSurface *live_surface_build(LiveMap *map, const LiveAtlas *atlas, LiveImage 
     for (unsigned ci = 0; ci < LIVE_CHUNKS; ++ci)
         scan_chunk(r, ci, UINT16_MAX);
     r->target = (LiveRectangle){image->rgba, 0, 0, LIVE_SIDE, LIVE_SIDE};
-    fill_background(&r->target);
+    fill_background(r);
     paint_region(r, map->min_x, map->min_z, map->max_x, map->max_z);
     init_objects(r, image);
     draw_objects(r);
@@ -531,7 +575,7 @@ bool live_surface_patch(LiveSurface *surface, int x, int z, const uint8_t *block
         mark_links(r, o, draw);
     }
     r->target = (LiveRectangle){pixels, (unsigned)px(r,x0), (unsigned)pz(r,z0), width, height};
-    fill_background(&r->target);
+    fill_background(r);
     paint_region(r, x0, z0, x1, z1);
     draw_objects(r);
     *rectangle = r->target;
@@ -669,7 +713,7 @@ bool live_surface_redraw_cells(LiveSurface *surface, unsigned cx0, unsigned cz0,
     uint8_t *pixels = malloc((size_t)width * height * 4);
     if (!pixels) return false;
     r->target = (LiveRectangle){pixels, (unsigned)px(r,x0), (unsigned)pz(r,z0), width, height};
-    fill_background(&r->target);
+    fill_background(r);
     paint_region(r, x0, z0, x1, z1);
     draw_objects(r);
     *rectangle = r->target;

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.2
+
+- The block-by-block map now works in every area, not only the first five.
+- Each change of area writes one short line to the log saying whether the block-by-block map started there, or why not.
+- The second layer is still read only where it has been checked (areas 3 and 5).
+- Sparkling Skylands shows sky and clouds where there are no blocks, instead of a black background.
+- Linux has been confirmed working.
+- This remains a beta.
+
 ## 0.4.1
 
 - Fix the block-by-block minimap and the full map never appearing when the game had not loaded part of the explored island. That part now stays blank until it loads, then fills in.

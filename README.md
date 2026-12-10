@@ -24,7 +24,7 @@ This is a beta intended for testing.
 | Platform | Status |
 | --- | --- |
 | Windows x64 | Block-by-block map and full map tested on Pokopia Native and Recompia |
-| Linux x64 | Builds, but 0.4.x is untested on Linux; earlier releases were tested on Recompia |
+| Linux x64 | Block-by-block map and full map tested on Recompia |
 
 Link Play was tested in earlier releases on Pokopia Native on Windows; this beta needs retesting.
 Please report what works and what does not on your setup.
