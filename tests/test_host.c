@@ -17,16 +17,19 @@
 typedef HMODULE Module;
 static Module load_module(const char *path) { return LoadLibraryA(path); }
 static void *find_symbol(Module m, const char *name) { return (void *)GetProcAddress(m,name); }
-static void unload_module(Module m) { FreeLibrary(m); }
+/* The map's atlas and render threads run in the module. The game never unloads a
+   mod; this harness does, so it lets a just-started thread finish first. */
+static void unload_module(Module m) { Sleep(300); FreeLibrary(m); }
 static const char *module_error(void) {
     static char error[64]; snprintf(error,sizeof error,"Windows error %lu",GetLastError()); return error;
 }
 #else
 #include <dlfcn.h>
+#include <time.h>
 typedef void *Module;
 static Module load_module(const char *path) { return dlopen(path,RTLD_NOW | RTLD_LOCAL); }
 static void *find_symbol(Module m, const char *name) { return dlsym(m,name); }
-static void unload_module(Module m) { dlclose(m); }
+static void unload_module(Module m) { struct timespec t = {0, 300000000}; nanosleep(&t, NULL); dlclose(m); }
 static const char *module_error(void) { return dlerror(); }
 #endif
 
@@ -35,9 +38,11 @@ struct MtHookCtx { uint64_t regs[34]; float vectors[32][4]; };
 static double map_view_distance=14400;
 static const char *zoom_shortcut="F10";
 static const char *fullscreen_shortcut="M";
+static const char *minimap_terrain="Native";
+static bool full_map_enabled=true;
 static bool fullscreen_down;
 typedef struct Hook { char name[64]; MtHookFn fn; void *user; } Hook;
-static Hook hooks[97];
+static Hook hooks[112];
 static unsigned nhooks, writes, guest_calls, register_writes, canvas_opens, canvas_closes, terrain_binds, terrain_restores;
 static MtEventFn frame_handler;
 static void *frame_user;
@@ -277,7 +282,7 @@ static void log_line(MtMod *m, int level, const char *line) { (void)m; (void)lev
     if(strstr(line,"MarkerTrace invalid-ui")){++provenance_reports;if(strstr(line,"lookup_matched=1"))saw_lookup_match=true;}
     puts(line); }
 static int hook(MtMod *m, const char *name, MtHookFn fn, void *user) {
-    (void)m; assert(nhooks < 97);
+    (void)m; assert(nhooks < 112);
     if (refused_hook && !strcmp(name, refused_hook)) return MT_ERR_UNKNOWN;
     snprintf(hooks[nhooks].name, sizeof hooks[nhooks].name, "%s", name);
     hooks[nhooks].fn = fn; hooks[nhooks].user = user; ++nhooks; return MT_OK;
@@ -296,6 +301,8 @@ static int config_bool(MtMod *m, const char *key) {
     if (!strcmp(key, "compose_map")) return compose_pass;
     if (!strcmp(key, "keep_canvas") || !strcmp(key, "startup_probe")) return true;
     if (!strcmp(key, "refresh_map") || !strcmp(key, "inventory")) return true;
+    if (!strcmp(key, "full_map_enabled")) return full_map_enabled;
+    if (!strcmp(key, "full_map_controller_shortcut")) return true;
     assert(!"Unknown boolean setting"); return false;
 }
 static double config_number(MtMod *m, const char *key) {
@@ -316,6 +323,7 @@ static const char *config_string(MtMod *m, const char *key) {
     if (!strcmp(key, "zoom_key")) return zoom_shortcut;
     if (!strcmp(key, "fullscreen_key")) return fullscreen_shortcut;
     if (!strcmp(key, "map_corner")) return corner;
+    if (!strcmp(key, "minimap_terrain")) return minimap_terrain;
     assert(!"Unknown key setting"); return "";
 }
 static int key_down(MtMod *m, const char *key) {
@@ -626,8 +634,9 @@ static void overlay_scenario(void) {
     invoke_ctx("map_consume", &consume);
     float *adjusted = mapped(destination + 0x48, 8);
     assert(adjusted[0] == 545 && adjusted[1] == 800);
-    assert(*(int32_t *)mapped(destination + 0x18, 4) == 24); /* Icon size follows the75% map. */
-    assert(*(int32_t *)mapped(destination + 0x1c, 4) == 30);
+    /* Icon size follows the 75% map; glyphs are drawn at 0.8x and the view cone at 2/3 of that. */
+    assert(*(int32_t *)mapped(destination + 0x18, 4) == lroundf(32 * .75f * .8f * 2 / 3));
+    assert(*(int32_t *)mapped(destination + 0x1c, 4) == lroundf(40 * .75f * .8f * 2 / 3));
     unsigned correction_writes = writes; invoke_ctx("map_consume", &consume); assert(writes == correction_writes);
     u32(desc + 0x18, 486); u32(desc + 0x1c, 486); u8(desc + 0x6c, 5);
     queued.regs[30] = MAIN + 0xf63f20; invoke_ctx("map_enqueue", &queued); put(destination, mapped(desc, 0x70), 0x70);
@@ -646,7 +655,7 @@ static void overlay_scenario(void) {
     /* View-cone dimensions follow the same single correction. */
     u32(desc + 0x18, 128); u32(desc + 0x1c, 128); u8(desc + 0x6c, 8);
     invoke_ctx("map_enqueue", &queued); put(destination, mapped(desc, 0x70), 0x70); invoke_ctx("map_consume", &consume);
-    assert(*(int32_t *)mapped(destination + 0x18, 4) == 96 && *(int32_t *)mapped(destination + 0x1c, 4) == 96);
+    assert(*(int32_t *)mapped(destination + 0x18, 4) == 51 && *(int32_t *)mapped(destination + 0x1c, 4) == 51);
     /* Tiny positive geometry never rounds down to zero. */
     u32(desc + 0x18, 1); u32(desc + 0x1c, 1);
     invoke_ctx("map_enqueue", &queued); put(destination, mapped(desc, 0x70), 0x70); invoke_ctx("map_consume", &consume);
@@ -659,7 +668,7 @@ static void overlay_scenario(void) {
     map_scale_percent = 100; invoke_ctx("map_native_update", &boundary);
     u32(desc + 0x18, 32); u32(desc + 0x1c, 40);
     invoke_ctx("map_enqueue", &queued); put(destination, mapped(desc, 0x70), 0x70); invoke_ctx("map_consume", &consume);
-    assert(*(int32_t *)mapped(destination + 0x18, 4) == 32 && *(int32_t *)mapped(destination + 0x1c, 4) == 40);
+    assert(*(int32_t *)mapped(destination + 0x18, 4) == 17 && *(int32_t *)mapped(destination + 0x1c, 4) == 21);
     step(521, true);
     /* Corner placement: scale-aware edges, changing native viewport, and
        manual adjustments independent from the native menu anchor. */
@@ -760,40 +769,13 @@ static void overlay_scenario(void) {
     show_map = true; step(1180,false);
     assert(*(uint32_t *)mapped(widget + 0x98,4) == 9 && *(uint32_t *)mapped(queue + 0x98,4) == 10);
 
-    /* M changes only gameplay presentation; the frame fits90% of the viewport.
-       Centre the whole asymmetric title/border envelope, and ignore fine tuning. */
-    const uint32_t full_sizes[][2]={{1280,720},{1920,1080},{2560,1440},{3440,1440},{3840,2160},{720,1280}};
-    for(unsigned fi=0;fi<sizeof full_sizes/sizeof *full_sizes;++fi){
-        u32(HEAP+0x198048,full_sizes[fi][0]);u32(HEAP+0x19804c,full_sizes[fi][1]);
-        map_scale_percent=60;manual_offset=true;show_map=true;u32(widget+0xa4,0);
-        fullscreen_down=false;step(1170,false);put(HEAP+0x1180f4,unit_scale,8);invoke_ctx("map_native_update",&boundary);
-        float small_position[3],small_scale[2];memcpy(small_position,translation,12);memcpy(small_scale,scale,8);
-        fullscreen_down=true;step(1171,false);invoke_ctx("map_native_update",&boundary);
-        float fit=fminf(full_sizes[fi][0]*.90f/548,full_sizes[fi][1]*.90f/589);
-        assert(fabsf(scale[0]-fit)<0.0001f&&fabsf(scale[1]-fit)<0.0001f);
-        assert(fabsf(translation[0])<0.0001f&&fabsf(translation[1]+14.5f*fit)<0.0001f);
-        assert(548*scale[0]<=full_sizes[fi][0]*.90f+.01f&&589*scale[1]<=full_sizes[fi][1]*.90f+.01f);
-        step(1172,false);invoke_ctx("map_native_update",&boundary);assert(fabsf(scale[0]-fit)<.0001f); /* held-key debounce */
-        u32(widget+0xa4,3);step(1173,false);invoke_ctx("map_native_update",&boundary);assert(scale[0]==1&&scale[1]==1);
-        u32(widget+0xa4,0);step(1174,false);invoke_ctx("map_native_update",&boundary);assert(fabsf(scale[0]-fit)<.0001f);
-        fullscreen_down=false;step(1175,false);fullscreen_down=true;step(1176,false);invoke_ctx("map_native_update",&boundary);
-        assert(!memcmp(scale,small_scale,8)&&!memcmp(translation,small_position,12));
-        fullscreen_down=false;step(1177,false);
-    }
-    u32(HEAP+0x198048,1920);u32(HEAP+0x19804c,1080);
-    /* A replacement shortcut works; a normal menu ignores key presses. */
-    fullscreen_shortcut="F5";u32(widget+0xa4,3);fullscreen_down=true;step(1178,false);
-    u32(widget+0xa4,0);step(1179,false);invoke_ctx("map_native_update",&boundary);assert(fabsf(scale[0]-.6f)<.0001f);
-    fullscreen_down=false;step(1180,false);fullscreen_down=true;step(1181,false);invoke_ctx("map_native_update",&boundary);assert(scale[0]>1.5f);
-    fullscreen_down=false;step(1182,false);fullscreen_down=true;step(1183,false);invoke_ctx("map_native_update",&boundary);assert(fabsf(scale[0]-.6f)<.0001f);
-    fullscreen_down=false;fullscreen_shortcut="M";manual_offset=false;step(1184,false);
-
-    toggle_now=false;step(1184,false);
-    fullscreen_down=true;step(1185,false);invoke_ctx("map_native_update",&boundary);assert(scale[0]>1.5f);
-    fullscreen_down=false;toggle_now=true;step(1186,false);invoke_ctx("map_native_update",&boundary);assert(scale[0]==1);
+    /* F9 hides the map for the session and shows it again at the configured size. */
+    map_scale_percent=60;show_map=true;u32(widget+0xa4,0);toggle_now=false;step(1184,false);put(HEAP+0x1180f4,unit_scale,8);
+    invoke_ctx("map_native_update",&boundary);assert(fabsf(scale[0]-.6f)<.0001f);
+    toggle_now=true;step(1186,false);invoke_ctx("map_native_update",&boundary);assert(scale[0]==1);
     toggle_now=false;step(1187,false);toggle_now=true;step(1188,false);invoke_ctx("map_native_update",&boundary);assert(fabsf(scale[0]-.6f)<.0001f);
     toggle_now=false;step(1189,false);
-    puts("Fullscreen map: M/custom key debounce, centred90% envelope, small/large/ultrawide/portrait viewports, menu restore/resume and exact minimap restoration: PASS");
+    puts("Session toggle hides and restores the configured minimap size: PASS");
     zoom_scenario=true; map_view_distance=12600;
     float origin_zoom[2]={0,0}, extent_zoom[2]={25200,25200}, texture_zoom[2]={50400,50400};
     float player_zoom[3]={2520,0,5040};
@@ -826,41 +808,31 @@ static void overlay_scenario(void) {
     put(destination,mapped(desc,0x70),0x70);invoke_ctx("map_consume",&consume);
     float *marker_result=mapped(destination+0x48,8);
     assert(fabsf(marker_result[0]-960)<0.001f && fabsf(marker_result[1]-500)<0.001f);
-    assert(*(int32_t *)mapped(destination+0x18,4)==48 && *(int32_t *)mapped(destination+0x1c,4)==60);
+    assert(*(int32_t *)mapped(destination+0x18,4)==38 && *(int32_t *)mapped(destination+0x1c,4)==48); /* 1.5x glyph at 0.8x */
     zoom_player_marker[0]+=10;zoom_player_marker[1]+=20;put(desc+0x48,zoom_player_marker,8);
     invoke_ctx("map_enqueue",&queued);put(destination,mapped(desc,0x70),0x70);invoke_ctx("map_consume",&consume);
     assert(fabsf(marker_result[0]-980)<0.001f && fabsf(marker_result[1]-540)<0.001f);
-    /* A 1.5x cone has a 1.5x forward offset, keeping its tip at the player. */
+    /* The cone's forward offset scales with its size (1.5 x 0.8 x 2/3), keeping its tip at the player. */
     float local_anchor[2]={960+51.2f,500+102.4f};
     float cone_position[2]={local_anchor[0],local_anchor[1]+64};put(desc+0x48,cone_position,8);
     queued.vectors[10][0]=local_anchor[0];queued.vectors[9][0]=local_anchor[1];
     queued.regs[30]=MAIN+0xf6455c;invoke_ctx("map_enqueue",&queued);put(destination,mapped(desc,0x70),0x70);invoke_ctx("map_consume",&consume);
-    assert(fabsf(marker_result[0]-960)<0.001f && fabsf(marker_result[1]-596)<0.001f);
-    /* A remote arrow scales size/26-pixel offset by 1.5, world separation by 2. */
+    assert(fabsf(marker_result[0]-960)<0.001f && fabsf(marker_result[1]-(500+64*1.5f*.8f*2/3))<0.001f);
+    /* A remote arrow scales size/26-pixel offset by 1.5 x 0.8, world separation by 2. */
     float remote_anchor[2]={local_anchor[0]+10,local_anchor[1]+20};
     float arrow_position[2]={remote_anchor[0]+26,remote_anchor[1]};put(desc+0x48,arrow_position,8);
     queued.vectors[9][0]=remote_anchor[0];queued.vectors[10][0]=remote_anchor[1];
     queued.regs[30]=MAIN+0xf663e8;invoke_ctx("map_enqueue",&queued);put(destination,mapped(desc,0x70),0x70);invoke_ctx("map_consume",&consume);
-    assert(fabsf(marker_result[0]-1019)<0.001f && fabsf(marker_result[1]-540)<0.001f);
+    assert(fabsf(marker_result[0]-(980+26*1.5f*.8f))<0.001f && fabsf(marker_result[1]-540)<0.001f);
     puts("Native Y inversion, distinct mask/widget centres, proportional cone/arrow offsets and remote-player separation: PASS");
 
-    fullscreen_down=true;step(1185,false);invoke_ctx("map_native_update",&zoom_attachment);float full_factor=*(float *)mapped(HEAP+0x1180f4,4);
-    assert(full_factor>1.5f);
-    put(desc+0x48,native_map_center,8);u32(desc+0x18,486);u32(desc+0x1c,486);u8(desc+0x6c,5);queued.regs[30]=MAIN+0xf63f20;invoke_ctx("map_enqueue",&queued);
-    float player_centre[2]={960+51.2f,500+102.4f};put(desc+0x48,player_centre,8);u32(desc+0x18,32);u32(desc+0x1c,40);u8(desc+0x6c,8);
-    queued.regs[30]=MAIN+0xf66540;invoke_ctx("map_enqueue",&queued);put(destination,mapped(desc,0x70),0x70);invoke_ctx("map_consume",&consume);
-    assert(fabsf(marker_result[0]-960)<.001f&&fabsf(marker_result[1]-(540+(500-540)*full_factor))<.002f);
-    assert(*(int32_t *)mapped(destination+0x18,4)==(int32_t)lroundf(32*1.5f*full_factor));
-    fullscreen_down=false;step(1186,false);fullscreen_down=true;step(1187,false);invoke_ctx("map_native_update",&zoom_attachment);
-    fullscreen_down=false;step(1188,false);assert(*(float *)mapped(HEAP+0x1180f4,4)==1);
-    puts("Fullscreen queued player marker: captured enlargement factors above150%, player centring and glyph scale: PASS");
 
     float zoom_mask[2]={960,500};put(desc+0x48,zoom_mask,8);u32(desc+0x18,486);u32(desc+0x1c,486);u8(desc+0x6c,5);
     queued.regs[30]=MAIN+0xf63f20;invoke_ctx("map_enqueue",&queued);put(destination,mapped(desc,0x70),0x70);invoke_ctx("map_consume",&consume);
     assert(marker_result[0]==960 && marker_result[1]==500 && *(int32_t *)mapped(destination+0x18,4)==486);
     /* Live slider values, clamping, nonfinite fallback and per-request snapshots. */
     const double zoom_inputs[]={25200,16800,14400,11200,8400,0,999999,NAN};
-    const float zoom_expected[]={1,1.5,1.75,2.25,3,3,1,1.75};
+    const float zoom_expected[]={1,1.5,1.75,2.25,3,3,1,2.52f}; /* nonfinite: default 10,000 */
     uv.regs[2]=0;uv.regs[30]=MAIN+uv_returns[0];
     for (unsigned zi=0;zi<sizeof zoom_expected/sizeof *zoom_expected;++zi) {
         map_view_distance=zoom_inputs[zi];float z=zoom_expected[zi],g=1+(z-1)*0.5f;
@@ -872,9 +844,9 @@ static void overlay_scenario(void) {
         queued.regs[30]=MAIN+0xf663e8;invoke_ctx("map_enqueue",&queued);
         map_view_distance=8400; /* Queued work uses its captured factors. */
         put(destination,mapped(desc,0x70),0x70);invoke_ctx("map_consume",&consume);
-        assert(fabsf(marker_result[0]-(960+10*z+26*g))<0.001f);
+        assert(fabsf(marker_result[0]-(960+10*z+26*g*.8f))<0.001f);
         assert(fabsf(marker_result[1]-(500+20*z))<0.001f);
-        assert(*(int32_t *)mapped(destination+0x18,4)==(int32_t)lroundf(24*g));
+        assert(*(int32_t *)mapped(destination+0x18,4)==(int32_t)lroundf(24*g*.8f));
     }
 
     /* The same world separation and visible span must survive region/texture
@@ -897,12 +869,12 @@ static void overlay_scenario(void) {
         put(destination,mapped(desc,0x70),0x70);invoke_ctx("map_consume",&consume);
         assert(fabsf(marker_result[0]-(960+512.0f*1000/14400))<0.002f);
         assert(fabsf(marker_result[1]-(500+512.0f*1000/14400))<0.002f);
-        assert(*(int32_t *)mapped(destination+0x18,4)==44&&*(int32_t *)mapped(destination+0x1c,4)==55);
+        assert(*(int32_t *)mapped(destination+0x18,4)==35&&*(int32_t *)mapped(destination+0x1c,4)==44);
         /* Camera cone stays attached to the player at the same glyph scale. */
         float cone_here[2]={local_player[0],local_player[1]+64};put(desc+0x48,cone_here,8);
         queued.vectors[10][0]=local_player[0];queued.vectors[9][0]=local_player[1];queued.regs[30]=MAIN+0xf6455c;
         invoke_ctx("map_enqueue",&queued);put(destination,mapped(desc,0x70),0x70);invoke_ctx("map_consume",&consume);
-        assert(fabsf(marker_result[0]-960)<0.002f&&fabsf(marker_result[1]-(500+64*1.375f))<0.002f);
+        assert(fabsf(marker_result[0]-960)<0.002f&&fabsf(marker_result[1]-(500+64*1.375f*.8f*2/3))<0.002f);
     }
     puts("Consistent zoom: equal world coverage, world-distance marker alignment, stable glyph sizes and cone attachment across small/large/asymmetric regions and texture sizes: PASS");
     put(widget+0xb8,extent_zoom,8);put(widget+0xb0,texture_zoom,8);
@@ -1055,19 +1027,15 @@ static void overlay_scenario(void) {
     invoke_ctx("diag_ui_texture",&bad_texture);step(1180,false);assert(trace_reports==reports_before);
     puts("Private tracing: immediate matched lookup evidence; no guest/register writes; deferred one-time notification and repeat throttling: PASS");
     puts("Edge zoom: 1.5x and 2x both apply at the old rejection boundary; suspicious UI pointer logged read-only; logging-off stops periodic output: PASS");
-    zoom_key=true;step(1180,false);zoom_key=false;step(1180,false);
-    uv_writes=writes;invoke_ctx("map_zoom_uv",&uv);assert(writes==uv_writes);
-    /* Remapping the independent zoom key works and a held key toggles once. */
-    zoom_shortcut="F6";zoom_key=true;step(1180,false);step(1180,false);
+    /* The minimap is always player-centred (no zoom toggle since 0.4.0); F9 still hides it. */
     uv_writes=writes;invoke_ctx("map_zoom_uv",&uv);assert(writes==uv_writes+1);
-    zoom_key=false;toggle_now=false;step(1180,false);
-    toggle_now=true;step(1180,false);
+    toggle_now=false;step(1180,false);toggle_now=true;step(1180,false);
     uv_writes=writes;invoke_ctx("map_zoom_uv",&uv);assert(writes==uv_writes);
     toggle_now=false;step(1180,false);toggle_now=true;step(1180,false);
     invoke_ctx("map_zoom_uv",&uv);assert(writes==uv_writes+1);
-    toggle_now=false;zoom_shortcut="F10";step(1180,false);
+    toggle_now=false;step(1180,false);
     puts("Player-centred native UV crop, subpixel following, menu exclusion, caller/stack guards: PASS");
-    puts("Separate visibility/zoom shortcuts, custom zoom key, held-key debounce and preserved zoom selection: PASS");
+    puts("Visibility shortcut stops and resumes the player-centred crop: PASS");
     zoom_scenario=false;
     unsigned order_before = order_calls; step(1181,false); assert(order_calls == order_before);
     u32(widget + 0xa4,1); step(1182,false);
@@ -1245,32 +1213,32 @@ int main(int argc, char **argv) {
                 .config_bool = config_bool, .config_number = config_number, .config_string = config_string,
                 .frame = frame, .data_dir = data_dir, .key_down = key_down, .notify = notify_player};
     if (argc > 3 && !strncmp(argv[3], "lifecycle-", 10)) {
-        assert(init(&h, &mod) == MT_OK && nhooks == 97);
+        assert(init(&h, &mod) == MT_OK && nhooks == 112);
         lifecycle_scenario(argv[3]);
         unload_module(library);
         printf("%s: PASS\n", argv[3]);
         return 0;
     }
     if (argc > 3 && !strcmp(argv[3],"no-notify")) {
-        h.notify=NULL;assert(init(&h,&mod)==MT_OK && nhooks==97);
+        h.notify=NULL;assert(init(&h,&mod)==MT_OK && nhooks==112);
         pokemon_scenario();assert(notifications==0);
         unload_module(library);puts("Unavailable notification API: gameplay toggles remain usable: PASS");return 0;
     }
     if (argc > 3 && !strcmp(argv[3],"pokemon-test")) {
-        assert(init(&h,&mod)==MT_OK && nhooks==97);pokemon_scenario();unload_module(library);return 0;
+        assert(init(&h,&mod)==MT_OK && nhooks==112);pokemon_scenario();unload_module(library);return 0;
     }
     if (argc > 3 && !strcmp(argv[3],"newer-host")) {
         /* API 0.7 appends save_identity; API 0.6 mods must use only the prefix. */
         struct { MtHost host; void *save_identity; } newer = {h, NULL};
         newer.host.size = sizeof newer; newer.host.api_version = 7;
-        assert(init(&newer.host,&mod) == MT_OK && nhooks == 97);
+        assert(init(&newer.host,&mod) == MT_OK && nhooks == 112);
         overlay_scenario(); unload_module(library);
         puts("API 0.6 plugin on API 0.7 extended host: PASS"); return 0;
     }
     if (argc > 3 && !strcmp(argv[3], "recompia-build-id")) {
         h.host_name = "Recompia 0.22.4 fixture";
         h.game_build_id = "76a489f3bd3642fa5e18bd83d32c98bacc5f7d0e000000000000000000000000";
-        assert(init(&h, &mod) == MT_OK && nhooks == 97);
+        assert(init(&h, &mod) == MT_OK && nhooks == 112);
         lifecycle_scenario("lifecycle-replace");
         unload_module(library);
         puts("Recompia padded build ID and lifecycle: PASS");
@@ -1304,16 +1272,21 @@ int main(int argc, char **argv) {
             h.game_version = "1.0.5";
             expected = "expected game version 2.0.1";
         } else if (!strcmp(argv[3], "missing-hook")) {
-            refused_hook = "canvas_constructed";
+            refused_hook = "startup_render_resource"; /* the first hook */
+            code = MT_ERR_UNKNOWN;
+            expected = "hook startup_render_resource refused";
+        } else if (!strcmp(argv[3], "missing-late-hook")) {
+            refused_hook = "canvas_constructed"; /* after the map hooks: start is still refused */
             code = MT_ERR_UNKNOWN;
             expected = "hook canvas_constructed refused";
         } else return 2;
-        assert(init(&h, &mod) == code && !nhooks && !frame_handler);
+        assert(init(&h, &mod) == code && !frame_handler);
+        assert(nhooks == 0 || !strcmp(argv[3], "missing-late-hook"));
         assert(strstr(startup_rejection, expected));
         unload_module(library);
         printf("%s startup diagnostic: PASS\n", argv[3]);
         return 0;
     }
-    assert(init(&h,&mod) == MT_OK && nhooks == 97);
+    assert(init(&h,&mod) == MT_OK && nhooks == 112);
     overlay_scenario(); unload_module(library); return 0;
 }

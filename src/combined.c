@@ -515,5 +515,7 @@ int combined_init(const MtHost *h,MtMod *m,uint64_t b){
     host=h;self=m;base=b;session=thread_id()^(uint64_t)(uintptr_t)&owners;
     atomic_store(&enabled,host->config_bool(self,"extended_log")!=0);
     for(unsigned i=0;i<sizeof combined_hook_names/sizeof *combined_hook_names;++i){int r=host->hook(self,combined_hook_names[i],observe,(void *)(uintptr_t)i);if(r!=MT_OK)return r;}
-    host->log(self,MT_LOG_INFO,"CombinedAudit ready: 100us contention budget, same-thread fallback, scheduling perturbation; bounded reset/canvas/view/copy evidence; extended troubleshooting enables recording; incomplete identities remain unknown; no new rejection rules.");return MT_OK;
+    if (atomic_load(&enabled))
+        host->log(self,MT_LOG_INFO,"CombinedAudit ready: 100us contention budget, same-thread fallback, scheduling perturbation; bounded reset/canvas/view/copy evidence; extended troubleshooting enables recording; incomplete identities remain unknown; no new rejection rules.");
+    return MT_OK;
 }

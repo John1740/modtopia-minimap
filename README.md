@@ -1,12 +1,20 @@
 # Minimap
 
-A Pokopia minimap mod for Modtopia.
+A Pokopia map mod for Modtopia.
 
-This mod reuses Pokopia's menu map and adds it to the HUD as a minimap.
-The minimap's position, size and viewing distance can be configured. Press M to switch to a larger, centred map; the game keeps running. The map can be toggled on and off (default: F9), and you can switch between the player-centred view and the full region map (default: F10). The map can also show the position of all pokemon (default: off).
+This mod adds a player-centred minimap to the HUD and a full map you can open
+while the game keeps running. Both can show the game's own map or a detailed
+**block-by-block map** drawn from the island's terrain, buildings and objects,
+which updates as you build. The minimap's position, size and viewing distance can be
+configured, it can be toggled on and off (default: F9), and the map can also show
+the position of all Pokemon (default: off).
 
+The minimap's terrain can be the game's own map or the block-by-block map
+(setting **Minimap terrain**):
 
-![Minimap displayed in the top-right corner during gameplay](docs/images/minimap-gameplay.png)
+| Native | Block-by-block |
+| --- | --- |
+| ![Minimap in the top-right corner showing the game's own map](docs/images/minimap-gameplay.png) | ![Minimap in the top-right corner showing the block-by-block map](docs/images/terrain-minimap-gameplay.png) |
 
 ## Download and compatibility
 
@@ -15,10 +23,11 @@ This is a beta intended for testing.
 
 | Platform | Status |
 | --- | --- |
-| Windows x64 | Tested on Recompia and Pokopia Native |
-| Linux x64 | Tested on Recompia |
+| Windows x64 | Block-by-block map and full map tested on Pokopia Native and Recompia |
+| Linux x64 | Builds, but 0.4.0 is untested on Linux; earlier releases were tested on Recompia |
 
 Link Play was tested in earlier releases on Pokopia Native on Windows; this beta needs retesting.
+Please report what works and what does not on your setup.
 
 Requires **Modtopia >=0.6.2 and <1.0.0** and the supported **Pokopia 2.0.1**
 game build.
@@ -35,28 +44,57 @@ decimal settings failing to load or save correctly.
    The host may update its generated game code to include the required hooks.
 
 **Beta testing:** previous crashes with Show all Pokemon are not yet confirmed fixed.
-This update improves troubleshooting reliability and error reports. If a warning appears,
+If a warning appears,
 send me the current game log before restarting. For crashes, also include the crash
 report. Enable Extended troubleshooting log when testing to collect more detail;
 it is off by default.
 
+## Full map
+
+Press **M**, or **L + R** together on a controller, while outdoors to open the full map;
+press M again (or B) to close it. The game keeps running.
+
+| Whole island (Fit map) | Zoomed in |
+| --- | --- |
+| ![Full map showing the whole island, with the controls guide on the right](docs/images/full-map.png) | ![Full map zoomed in around the player, with the controls guide on the right](docs/images/full-map-zoomed.png) |
+
+
+## Block-by-block map
+
+The block-by-block map is drawn from the island itself. Placing or removing blocks and objects updates the map within a few frames.
+
+On the first start the mod builds its map artwork from your local game files (the
+RomFS your host is set up with) in the background; this takes a few seconds, and the
+full map opens once it is ready. The artwork is kept in a cache folder so later starts
+are fast, and it is rebuilt automatically when an update changes it (older versions
+are removed):
+
+- Windows: `%LOCALAPPDATA%\Modtopia\minimap\assets`
+- Linux: `$XDG_CACHE_HOME/modtopia/minimap/assets` (or `~/.cache/modtopia/minimap/assets`)
+
+You can delete this folder at any time; it is rebuilt on the next start. Set *Minimap terrain* to *Native* to use the game's own picture on the minimap.
+
 ## Settings
 
-Viewing distance replaces the old zoom multiplier and starts at 14,400. F10 still switches between the player-centred view and the full region map.
+Your settings carry over from earlier versions. Settings that no longer exist (the
+0.3.0 fullscreen and zoom shortcuts) are dropped; M now opens the full map. To go back
+to all defaults, close the game and delete `minimap.toml` from your host's `config`
+folder.
 
 | Setting | Behavior |
 | --- | --- |
 | Enable minimap | Show or hide the gameplay minimap |
 | Minimap size (%) | 25-150%; default 60%, with 100% as the original map size |
 | Show all Pokemon | Off by default; also show Pokemon without an active request, including other terrain levels |
-| Viewing distance | 8,400-25,200; default 14,400. Smaller values zoom in |
+| Minimap viewing distance | 8,400-25,200; default 10,000. Smaller values zoom in |
+| Minimap terrain | Block-by-block (default) or Native, the game's own map picture |
 | Minimap corner | Top right (default) or bottom left|
 | Fine-tune position | Off by default; enables the two adjustments below |
 | Horizontal adjustment | Moves relative to the selected corner; positive is right |
 | Vertical adjustment | Moves relative to the selected corner; positive is down |
 | Toggle minimap | Configurable shortcut, F9 by default; changes visibility for this session |
-| Toggle fullscreen map | Configurable shortcut, M by default; enlarge the map or restore the minimap |
-| Toggle zoom | Configurable shortcut, F10 by default; switches between full and zoomed views |
+| Enable full map | On by default; open the full map with M, independent of the minimap setting |
+| Open full map with L + R | On by default; also open the full map with L and R together |
 | Extended troubleshooting log | Off by default; records additional details periodically to help investigate crashes |
 | Enable troubleshooting shortcut | Off by default; enable when reporting a problem |
 | Troubleshooting shortcut | F8 by default; writes a short status report to the host log |
@@ -65,7 +103,9 @@ Viewing distance replaces the old zoom multiplier and starts at 14,400. F10 stil
 
 The mod makes **no network requests**, uploads no data and contains no telemetry.
 It reads and writes validated game memory through Modtopia and calls existing
-game functions to display the minimap. Normal load/toggle/error messages, rejection warnings and
+game functions to display the minimap. For the block-by-block map it reads your local
+game files (read-only) and writes one artwork cache file, about 5 MB, to the cache
+folder above. Normal load/toggle/error messages, rejection warnings and
 optional troubleshooting output go to the host's existing log. The mod creates
 no profiling dumps or separate diagnostic files. Extended logging is off by default.
 When enabled, it writes periodic settings, player-position and rendering details
@@ -103,7 +143,13 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the release procedure.
 
 Copyright (c) 2026 John. Original mod code is available under the
 [MIT license](LICENSE). The vendored Modtopia SDK retains its separate MIT notice;
-its license is also included in every package.
+its license is also included in every package. Texture block decoding uses
+[bcdec](https://github.com/iOrange/bcdec) by Sergii Kudlai under the
+[MIT license](licenses/bcdec-LICENSE.txt), also included in every package.
+
+## Acknowledgements
+
+[Pokopia Editor](https://github.com/cycalo/Pokopia-Editor) by cycalo inspired the block-by-block map, and it and [PokoHex](https://github.com/berichan/PokoHex) by berichan were used as research references during development.
 
 ## AI disclosure
 

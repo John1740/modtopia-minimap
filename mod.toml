@@ -1,8 +1,8 @@
 id = "minimap"
 name = "Minimap"
-version = "0.3.0"
+version = "0.4.0"
 authors = ["John"]
-description = "Outdoor minimap with player-follow zoom, adjustable size and corner placement. No network access."
+description = "Outdoor minimap and full map with an optional block-by-block terrain view drawn from the game's own data. Adjustable size, viewing distance and corner placement. No network access."
 license = "MIT"
 loader = ">=0.6.2 <1.0.0"
 game = ["2.0.1"]
@@ -39,9 +39,17 @@ type = "number"
 min = 8400
 max = 25200
 step = 100
-default = 14400
-label = "Viewing distance"
-description = "How much of the world the minimap shows. Smaller values zoom in."
+default = 10000
+label = "Minimap viewing distance"
+description = "Smaller values zoom in. The viewing distance stays consistent across regions."
+
+[[settings]]
+key = "minimap_terrain"
+type = "choice"
+choices = ["Native", "Block-by-block"]
+default = "Block-by-block"
+label = "Minimap terrain"
+description = "Choose the game's original terrain or the detailed block-by-block map. Both use the configured viewing distance."
 
 [[settings]]
 key = "map_corner"
@@ -83,18 +91,18 @@ default = "F9"
 label = "Toggle minimap"
 
 [[settings]]
-key = "zoom_key"
-type = "key"
-default = "F10"
-label = "Toggle zoom"
-description = "Switch between the full region map and the player-centred view. Starts player-centred."
+key = "full_map_enabled"
+type = "bool"
+default = true
+label = "Enable full map"
+description = "Open the detailed full map independently of the HUD minimap setting."
 
 [[settings]]
-key = "fullscreen_key"
-type = "key"
-default = "M"
-label = "Toggle fullscreen map"
-description = "Switch between the minimap and a larger, centred map."
+key = "full_map_controller_shortcut"
+type = "bool"
+default = true
+label = "Open full map with L + R"
+description = "Press the mapped L and R buttons together outdoors. M also opens the map."
 
 [[settings]]
 key = "extended_log"
@@ -699,3 +707,97 @@ name = "cl_geometry_alt"
 target = "main+0x1f67aa0"
 word = 0xf9420268
 kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "snapshot_device"
+target = "main+0x1144b6c"
+word = 0xd63f0100
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "region_bulk_begin"
+target = "main+0x10488e0"
+word = 0xd503237f
+kind = "observe"
+
+
+[[hooks."2.0.1"]]
+name = "region_bulk_end"
+target = "main+0x1048ab4"
+word = 0xd65f0fff
+kind = "observe"
+
+
+[[hooks."2.0.1"]]
+name = "region_edit"
+target = "main+0x10451fc"
+word = 0xd503237f
+kind = "observe"
+
+
+[[hooks."2.0.1"]]
+name = "region_edit_consumed"
+target = "main+0x1042154"
+word = 0xf9400328
+kind = "observe"
+
+
+[[hooks."2.0.1"]]
+name = "region_object_placed"
+target = "main+0x17d320"
+word = 0x90019f28
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "region_object_remove_enter"
+target = "main+0x17a1ac"
+word = 0xd503237f
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "region_object_remove_exit"
+target = "main+0x17a380"
+word = 0xaa1303e0
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "snapshot_recompia_device"
+target = "main+0x1145768"
+word = 0xd63f0260
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "startup_render_resource"
+target = "main+0x8b1f7c"
+word = 0xb40000c8
+kind = "take_over"
+
+[[hooks."2.0.1"]]
+name = "guide_native_fill"
+target = "main+0xec5de8"
+word = 0xd503237f
+kind = "take_over"
+
+[[hooks."2.0.1"]]
+name = "guide_map_entries"
+target = "main+0xec5f9c"
+word = 0x51000509
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "guide_part_filled"
+target = "main+0xec69b4"
+word = 0xaa1303e0
+kind = "observe"
+
+[[hooks."2.0.1"]]
+name = "guide_native_dismiss"
+target = "main+0xe74780"
+word = 0xb9409008
+kind = "take_over"
+
+[[hooks."2.0.1"]]
+name = "guide_prompt_builder"
+target = "main+0xe75b6c"
+word = 0xd503237f
+kind = "take_over"

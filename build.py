@@ -48,10 +48,24 @@ def check_binary(binary, target):
 
 def build_inputs():
     paths = [ROOT / name for name in ("mod.toml", "README.md", "LICENSE", "build.py",
-             "tests/test_host.c", "tests/lifetime_perf_test.c", "tests/wait_test.c", "tests/test_native_cache.c", "tests/levels_test.c", "tests/combined_test.c", "tests/support_test.c", "tests/events_test.c", "scripts/toolchain.json", "vendor/modtopia/UPSTREAM.json",
-             "vendor/modtopia/LICENSE", "vendor/modtopia/include/modtopia/modtopia.h")]
+             "tests/test_host.c", "tests/lifetime_perf_test.c", "tests/wait_test.c", "tests/test_native_cache.c", "tests/levels_test.c", "tests/combined_test.c", "tests/support_test.c", "tests/events_test.c", "tests/map_controls_test.c", "scripts/toolchain.json", "vendor/modtopia/UPSTREAM.json",
+             "vendor/modtopia/LICENSE", "vendor/modtopia/include/modtopia/modtopia.h",
+             "tests/settings_history.toml", "licenses/bcdec-LICENSE.txt")]
     paths += sorted((ROOT / "src").glob("*"))
     return {p.relative_to(ROOT).as_posix(): sha256(p.read_bytes()) for p in paths if p.is_file()}
+
+
+def check_settings_history(settings):
+    """Saved settings must stay loadable: see tests/settings_history.toml."""
+    history = tomllib.loads((ROOT / "tests/settings_history.toml").read_text(encoding="utf-8"))["settings"]
+    for key, setting in settings.items():
+        assert key in history, f"New setting '{key}': add it to tests/settings_history.toml"
+        released = history[key]
+        assert "removed" not in released, f"'{key}' was removed in {released['removed']}; use a new key"
+        assert setting["type"] == released["type"], f"'{key}' changed type; use a new key"
+        if released["type"] == "choice":
+            missing = [c for c in released["choices"] if c not in setting["choices"]]
+            assert not missing, f"'{key}' lost choices {missing}; keep them or use a new key"
 
 
 def metadata():
@@ -59,14 +73,15 @@ def metadata():
     mod = tomllib.loads(source.decode())
     assert mod["id"] == "minimap" and mod["name"] == "Minimap" and mod["authors"] == ["John"]
     assert mod["platforms"] == list(TARGETS)
-    assert len(mod["hooks"]["2.0.1"]) == 97 and mod["loader"] == ">=0.6.2 <1.0.0"
+    assert len(mod["hooks"]["2.0.1"]) == 112 and mod["loader"] == ">=0.6.2 <1.0.0"
     settings = {s["key"]: s for s in mod["settings"]}
     assert settings["map_scale"]["default"] == 60 and settings["map_corner"]["default"] == "Top right"
-    assert settings["map_view_distance"]["default"] == 14400 and settings["map_view_distance"]["min"] == 8400 and settings["map_view_distance"]["max"] == 25200
+    assert settings["map_view_distance"]["default"] == 10000 and settings["map_view_distance"]["min"] == 8400 and settings["map_view_distance"]["max"] == 25200
     assert settings["pokemon_markers"]["default"] is False
     assert settings["extended_log"]["default"] is False
-    assert settings["zoom_key"]["default"] == "F10"
-    assert settings["fullscreen_key"]["default"] == "M"
+    assert settings["minimap_terrain"]["default"] == "Block-by-block"
+    assert settings["full_map_enabled"]["default"] is True and settings["full_map_controller_shortcut"]["default"] is True
+    check_settings_history(settings)
     assert settings["manual_offset"]["default"] is False and settings["support_status"]["default"] is False
     provenance = json.loads((ROOT / "vendor/modtopia/UPSTREAM.json").read_text())
     for entry in provenance["files"]:
@@ -83,9 +98,11 @@ def build_target(zig, target, directory, mod, inputs, skip_tests):
         subprocess.run([str(x) for x in command], cwd=ROOT, env=env, check=True)
     flags = ["-target", TARGETS[target][0], "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-O2", "-g0", "-s",
              f"-ffile-prefix-map={ROOT}=.", "-Wall", "-Wextra", "-Werror", "-I", ROOT / "vendor/modtopia/include"]
-    libraries = [] if target == "windows-x64" else ["-lm", "-pthread"]
+    libraries = ["-lshell32"] if target == "windows-x64" else ["-lm", "-pthread"]
+    if target == "linux-x64":
+        flags.append("-D_GNU_SOURCE")  # pthread_tryjoin_np for the map worker threads
     binary = out / TARGETS[target][1]
-    run(zig, "cc", *flags, "-shared", ROOT / "src/mod.c", ROOT / "src/overlay.c", ROOT / "src/triage.c", ROOT / "src/trace.c", ROOT / "src/lifetime.c", ROOT / "src/canvas.c", ROOT / "src/events.c", ROOT / "src/support.c", ROOT / "src/native_cache.c", ROOT / "src/combined.c", ROOT / "src/levels.c", *libraries, "-o", binary)
+    run(zig, "cc", *flags, "-shared", *sorted((ROOT / "src").glob("*.c")), *libraries, "-o", binary)
     check_binary(binary.read_bytes(), target)
     tested = False
     if not skip_tests and target == native_target():
@@ -94,7 +111,7 @@ def build_target(zig, target, directory, mod, inputs, skip_tests):
         run(zig, "cc", *flags, ROOT / "tests/test_host.c", *test_libs, "-o", test)
         for mode in ((), ("newer-host",), ("recompia-build-id",), ("wrong-build",),
                      ("wrong-padding",), ("truncated-build",), ("old-api",), ("old-api-version",),
-                     ("missing-api",), ("missing-build",), ("wrong-game",), ("missing-hook",),
+                     ("missing-api",), ("missing-build",), ("wrong-game",), ("missing-hook",), ("missing-late-hook",),
                      ("pokemon-test",), ("no-notify",), ("lifecycle-replace",),
                      ("lifecycle-loss",), ("lifecycle-partial",), ("lifecycle-decline",),
 ):
@@ -120,6 +137,9 @@ def build_target(zig, target, directory, mod, inputs, skip_tests):
         events_test = out / ("events_test.exe" if sys.platform == "win32" else "events_test")
         run(zig, "cc", *flags, ROOT / "tests/events_test.c", ROOT / "src/events.c", "-o", events_test)
         run(events_test)
+        controls_test = out / ("map_controls_test.exe" if sys.platform == "win32" else "map_controls_test")
+        run(zig, "cc", *flags, ROOT / "tests/map_controls_test.c", "-o", controls_test)
+        run(controls_test)
         assert not list(out.glob("*.jsonl")), "Normal release must not create profiling files"
         tested = True
     report = {"version": mod["version"], "target": target, "binary": binary.name,
@@ -133,7 +153,8 @@ def build_target(zig, target, directory, mod, inputs, skip_tests):
 def package(directory, output, source, mod, inputs, require_native_tests=False):
     files = {"mod.toml": source, "LICENSE": (ROOT / "LICENSE").read_bytes(),
              "README.md": (ROOT / "README.md").read_bytes(),
-             "licenses/Modtopia-LICENSE": (ROOT / "vendor/modtopia/LICENSE").read_bytes()}
+             "licenses/Modtopia-LICENSE": (ROOT / "vendor/modtopia/LICENSE").read_bytes(),
+             "licenses/bcdec-LICENSE": (ROOT / "licenses/bcdec-LICENSE.txt").read_bytes()}
     reports = {}
     for target, (_, name) in TARGETS.items():
         out = directory / target
@@ -157,7 +178,7 @@ def package(directory, output, source, mod, inputs, require_native_tests=False):
             info.external_attr = 0o100644 << 16
             archive.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED)
     with zipfile.ZipFile(path) as archive:
-        assert len(files) == 6 and set(archive.namelist()) == set(files) and archive.testzip() is None
+        assert len(files) == 7 and set(archive.namelist()) == set(files) and archive.testzip() is None
         assert tomllib.loads(archive.read("mod.toml").decode())["platforms"] == list(TARGETS)
         for target, (_, name) in TARGETS.items():
             assert sha256(archive.read(f"bin/{target}/{name}")) == reports[target]["binary_sha256"]

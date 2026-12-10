@@ -1,0 +1,31 @@
+# Every setting key any release has shipped, with its type (and choices).
+#
+# Players keep their config/minimap.toml across updates. The host ignores keys that
+# are no longer listed and clamps numbers to the new range, but a saved value whose
+# type changed, or a choice that no longer exists, makes the host log a warning and
+# use the default, and some launchers stop the game on that warning.
+#
+# So: never change the type of a key below, never remove or rename one of its
+# choices, and never reuse a removed key for something else. To change a setting's
+# meaning or type, give it a new key. build.py checks the manifest against this file.
+# Add each new key here when it is released; keep removed keys listed.
+
+[settings]
+map_enabled = { type = "bool", since = "0.1.0" }
+map_scale = { type = "number", since = "0.1.0" }
+map_corner = { type = "choice", choices = ["Top right", "Bottom left"], since = "0.1.0" }
+manual_offset = { type = "bool", since = "0.1.0" }
+position_x = { type = "number", since = "0.1.0" }
+position_y = { type = "number", since = "0.1.0" }
+toggle_key = { type = "key", since = "0.1.0" }
+support_status = { type = "bool", since = "0.1.0" }
+status_key = { type = "key", since = "0.1.0" }
+pokemon_markers = { type = "bool", since = "0.2.0" }
+map_zoom = { type = "number", since = "0.2.0", removed = "0.3.0" }
+zoom_key = { type = "key", since = "0.2.0", removed = "0.4.0" }
+extended_log = { type = "bool", since = "0.2.1" }
+map_view_distance = { type = "number", since = "0.3.0" }
+fullscreen_key = { type = "key", since = "0.3.0", removed = "0.4.0" }
+minimap_terrain = { type = "choice", choices = ["Native", "Block-by-block"], since = "0.4.0" }
+full_map_enabled = { type = "bool", since = "0.4.0" }
+full_map_controller_shortcut = { type = "bool", since = "0.4.0" }

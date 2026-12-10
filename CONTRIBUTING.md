@@ -13,10 +13,18 @@ private diagnostics source is needed to compile it or run synthetic tests.
 - `src/support.c`: automatic runtime reports and rate-limited log-request notifications.
 - `src/levels.c`: scoped cross-level Pokemon visibility.
 - `src/triage.c`: optional beta troubleshooting with bounded sampling and rate-limited output to the host log.
+- `src/terrain_region.c`: reads the region's blocks and objects from game memory and
+  follows edits; `src/live_render.c` draws the block-by-block map from them.
+- `src/snapshot.c`: render thread, HUD reduction and texture upload for the captured map.
+- `src/atlas_build.c`, `src/pkreader.c`, `src/pkicons.c`, `src/atlas_inflate.c`:
+  build the map artwork (tiles, icons, top views) from the local RomFS;
+  `src/atlas_io.c` finds the RomFS and keeps the artwork cache.
+- `src/map_guide.c`, `src/map_controls.h`: full-map controls and the button guide.
 - `tests/test_host.c`: synthetic host and fake game-memory scenarios; loads the
   actual native plugin using the platform's library loader.
-- `build.py`: compiler invocation, SDK checksum verification, native tests and
-  the explicit six-file package allowlist.
+- `build.py`: compiler invocation, SDK checksum verification, settings-history check,
+  native tests and the explicit seven-file package allowlist.
+- `tests/settings_history.toml`: every setting key any release has shipped.
 - `scripts/toolchain.json`: official Zig 0.17.0 download URLs and SHA-256 hashes.
 - `.github/workflows/build.yml`: native Windows/Linux builds and prereleases.
 
@@ -34,7 +42,21 @@ local cross-build whose other OS tests have not run yet.
 
 The synthetic harness covers transforms, player-follow zoom, UV guards, marker sizes and offsets, HUD order,
 menu restoration, indoor/outdoor state, titles, ownership/failure guards, optional
-status output and API 0.6/0.7 table compatibility. Gameplay testing is separate.
+status output and API 0.6/0.7 table compatibility. The block-by-block renderer, atlas
+and full map need the game and are covered by gameplay testing only.
+
+## Updates must not break saved data
+
+- **Settings.** Players keep `config/minimap.toml` across updates. The host drops keys
+  that no longer exist and clamps numbers to the new range, but a saved value of the
+  wrong type, or a choice that no longer exists, produces a host warning (some
+  launchers stop the game on it). Never change a released key's type, never remove
+  or rename one of its choices, and never reuse a removed key; give a changed setting
+  a new key instead. Add new keys to `tests/settings_history.toml`; `build.py` refuses
+  a manifest that breaks these rules.
+- **Map artwork cache.** Whenever `atlas_build.c` draws anything differently, bump the
+  number in `ATLAS_CACHE_FILE` (`src/atlas_io.c`). The new build then writes a new
+  cache file and removes the older ones in the same folder.
 
 Keep changes specific to the mod. Never commit game dumps, assets, generated game
 code, saves, credentials, private research or build output. Update the game build

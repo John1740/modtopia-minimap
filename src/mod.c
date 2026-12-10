@@ -1,9 +1,12 @@
 /* SPDX-License-Identifier: MIT */
 #include <modtopia/modtopia.h>
 #include <stdbool.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include "overlay.h"
+#include "snapshot.h"
+#include "terrain_region.h"
 #include "triage.h"
 #include "trace.h"
 #include "lifetime.h"
@@ -13,6 +16,8 @@
 #include "native_cache.h"
 #include "combined.h"
 #include "levels.h"
+#include "startup_resource.h"
+#include "map_guide.h"
 
 MT_DECLARE_MOD()
 static const MtHost *host;
@@ -30,6 +35,18 @@ static uint64_t layout(uint64_t widget) {
     uint64_t inner = placeable ? ptr(placeable+0x28) : 0;
     return inner ? ptr(inner+0x10) : 0;
 }
+static int startup_render_guard(MtHookCtx *ctx, void *user) {
+    (void)user;
+    /* 2.0.1 main+8b1f7c branches to x25=0 when x8 is null. The wrapper
+       at x8 can already exist while its resource is still absent. */
+    static atomic_bool reported;
+    uint64_t wrapper = host->reg_get(ctx, 8);
+    if (optional_render_resource_missing(host, wrapper) &&
+        host->reg_set(ctx, 8, 0) == MT_OK && !atomic_exchange(&reported, true))
+        host->log(self, MT_LOG_INFO, "LiveMap bypassed a missing native render resource.");
+    return MT_CONTINUE;
+}
+
 static int map_hook(MtHookCtx *ctx, void *user) {
     uint64_t x0 = host->reg_get(ctx,0);
     switch ((uintptr_t)user) {
@@ -88,6 +105,8 @@ static int frame(MtMod *mod, const MtEvent *event, void *user) {
     lifetime_frame(event->frame);
     trace_frame(event->frame);
     triage_frame(event->frame,false);
+    terrain_region_frame(event->frame);
+    snapshot_tick(event->frame);
     overlay_frame(event->frame);
     overlay_health();
     levels_health();
@@ -175,8 +194,16 @@ MT_EXPORT int mod_init(const MtHost *h, MtMod *mod) {
     uint64_t base = host->module_base("main");
     if (!base) return reject_start(h, mod, MT_ERR_STATE, "main module base unavailable");
     main_base=base;
+    result = attach_hook("startup_render_resource", startup_render_guard, NULL);
+    if (result != MT_OK) return result;
+    result = snapshot_init(host,mod,base);
+    if (result != MT_OK) return reject_start(host, mod, result, "snapshot device hook refused");
+    result = terrain_region_init(host,mod,base);
+    if (result != MT_OK) return reject_start(host, mod, result, "live terrain hooks refused");
     support_init(host,mod);
     overlay_init(host,mod,base);
+    if (map_guide_init(host, mod, base) != MT_OK)
+        host->log(mod, MT_LOG_INFO, "LiveMap guide disabled because a guide hook was unavailable.");
     levels_init(host,mod,base);
     triage_init(host,mod);
     trace_init(host,mod,base);
@@ -223,6 +250,6 @@ MT_EXPORT int mod_init(const MtHost *h, MtMod *mod) {
     if (result != MT_OK) return result;
     result = host->subscribe(mod, "FrameStart", MT_PRIORITY_LOW, frame, NULL);
     if (result != MT_OK) return reject_start(h, mod, result, "FrameStart subscription refused by host");
-    host->log(mod,MT_LOG_INFO,"Minimap 0.3.0 beta loaded; native texture storage and guarded drawing; extended troubleshooting is opt-in.");
+    host->log(mod,MT_LOG_INFO,"Minimap 0.4.0 beta loaded; press M (or L + R) outdoors for the full map; extended troubleshooting is opt-in.");
     return MT_OK;
 }

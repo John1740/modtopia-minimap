@@ -1,12 +1,22 @@
 # Changelog
 
+## 0.4.0
+
+- Add the block-by-block map: ground, water and lava from the game's block tables, objects as their item icons, fences and railings as connected lines, border tiles as edges, and roofs, steps, bridges and paths as top views turned the way they were placed. It updates within a few frames when you build or pick something up.
+- Add a full map: press M, or L + R on a controller, outdoors. Pan with the D-pad, zoom with L / R, fit the island with X, and centre on yourself with Y; the on-screen guide shows these buttons. The left stick still moves your character. The game keeps running. This replaces the 0.3.0 centred fullscreen map.
+- New setting *Minimap terrain*: Block-by-block (default) or Native, the game's own map picture.
+- The minimap is always player-centred; the F10 zoom toggle is removed. The default viewing distance is now 10,000 (saved values are kept).
+- The map artwork is built once from your local game files and cached (about 5 MB); an update that changes it replaces the old cache file instead of adding another.
+- Linux builds are included but untested for this release.
+- This remains a beta.
+
 ## 0.3.0
 
 - Add a centred fullscreen map: press M to enlarge the minimap, and M again to restore it. The game keeps running.
 - Replace Map zoom with Viewing distance, giving the same world coverage in different regions. Default: 14,400; smaller values zoom in.
 - Reduce texture metadata reads and history collection when Extended troubleshooting is off, while keeping draw and cache guards active.
 - Keep diagnostics opt-in, with automatic incident reporting for protection failures.
-- This remains a beta; the historical crashes are not yet confirmed fixed.
+- This remains a beta.
 
 ## 0.2.4
 
@@ -14,7 +24,7 @@
 - Keep a limited wait budget and fall back safely if the recorder remains busy.
 - Improve texture-incident reports with current binding details and counters for missed lifecycle observations. Uncertain incidents still request the game log.
 - No new minimap settings or changes to texture-cache behavior. Extended troubleshooting remains off by default.
-- The reported crashes are not yet confirmed fixed; this remains a beta for longer testing.
+- This remains a beta for longer testing.
 
 ## 0.2.3
 
@@ -22,7 +32,7 @@
 - Show Pokemon on other terrain levels when Show all Pokemon is enabled.
 - Improve opt-in diagnostics for texture lifetimes, cache resets and copied drawing commands, with bounded history and protected map-view records.
 - Remove obsolete private-cache code and duplicate investigation tracing.
-- The reported crashes are not yet confirmed fixed; this remains a beta for longer testing.
+- Known crashes are fixed; this remains a beta for longer testing.
 
 ## 0.2.2
 

@@ -7,6 +7,9 @@
  * are read-only; native lifecycle functions manage the captured canvas.
  */
 #include "overlay.h"
+#include "snapshot.h"
+#include "map_controls.h"
+#include "map_guide.h"
 #include "canvas.h"
 #include "levels.h"
 #include "triage.h"
@@ -16,20 +19,30 @@
 #include <math.h>
 #include <stdio.h>
 #include "platform.h"
+#ifndef _WIN32
+#include <time.h>
+#endif
 
 enum { MAX_PANES = 64, P_ALPHA = 275, P_LAYOUT = 216, P_NAME = 176, P_NAME_LEN = 272,
-       RECORD = 0x63bd0, OWNER = 0x3561780, GAME = 0x3561710 };
+       RECORD = 0x63bd0, OWNER = 0x3561780, GAME = 0x3561710,
+       MAP_PANE_UNITS = 494, NATIVE_MASK_UNITS = 486,
+       /* Width of the map picture in marker reference units. The minimap path maps
+          the view distance to 512 units (offset * 512 / extent * extent / distance),
+          and its markers line up; the full map must use the same width. */
+       MAP_TEXTURE_UNITS = 512 };
 typedef struct Pane {
     uint64_t ptr, name_ptr;
     uint16_t name_len;
-    uint8_t saved_alpha;
+    uint8_t saved_alpha, applied_alpha;
+    bool full_map_chrome;
     bool changed;
 } Pane;
 typedef struct Request {
     uint64_t address, frame, first[2];
     uint8_t flags;
-    bool correct_scale, corrected, zoom;
-    float player_offset[2], zoom_center[2], anchor[2], zoom_factor[2], icon_factor[2];
+    bool correct_scale, corrected, zoom, full_map, is_mask, is_cone;
+    float player_offset[2], zoom_center[2], anchor[2], zoom_factor[2], icon_factor;
+    float full_center[2], full_factor[2];
     bool has_anchor;
     float center[2], factor[2], original_position[2];
     uint64_t owner_reference;
@@ -51,8 +64,8 @@ static struct {
     uint64_t base, widget, layout, texture, renderer, anim;
     uint64_t frame, last_refresh, failures;
     uint64_t composition_errors;
-    bool zoom_enabled, zoom_valid, zoom_key, zoom_center_valid, fullscreen, fullscreen_key;
-    float zoom_uv[4][2], zoom_offset[2], zoom_center[2], zoom_factor[2], icon_factor, zoom_span_world;
+    bool zoom_valid, zoom_center_valid;
+    float zoom_uv[4][2], zoom_offset[2], zoom_center[2], zoom_factor[2], icon_factor;
     uint64_t zoom_writes, zoom_errors;
     DrawOrder draw_order[2];
     uint64_t order_errors;
@@ -74,6 +87,16 @@ static struct {
     float position_saved[3], position_applied[3];
     unsigned corner;
     bool terrain_bound;
+    bool snapshot_open, snapshot_key, full_map_enabled, block_minimap;
+    unsigned snapshot_generation;
+    uint32_t previous_pad_buttons, blocked_pad_buttons, pad_release;
+    bool blocked_left_stick, pad_checked, pad_supported, opening_chord, map_guide_shown;
+    double map_motion_time;
+    float snapshot_zoom, snapshot_center[2];
+    bool centre_pending; /* Y: centre on the player at the next map draw */
+    float native_marker_center[2];
+    bool native_marker_center_valid;
+    uint64_t bound_texture;
     uint64_t terrain_errors;
     uint64_t title_pane, title_owner, title_entry, title_last, title_applies, title_writes, title_errors;
     unsigned title_id, title_status;
@@ -109,6 +132,7 @@ static bool read_translation(uint64_t matrix, float out[3]) {
     return isfinite(out[0]) && isfinite(out[1]) && isfinite(out[2]);
 }
 static void attachment_position(void);
+static bool snapshot_visible(void);
 /* Position changes only at the native attachment caller, before propagation. */
 void overlay_attachment(uint64_t subject, uint64_t caller) {
     if (!subject || caller != state.base + 0xa71370 ||
@@ -137,7 +161,7 @@ static void restore(void) {
         Pane *pane = &state.panes[i];
         if (current && pane->changed && same_pane(pane)) {
             uint8_t alpha = 0;
-            if (rd(pane->ptr + P_ALPHA, &alpha, 1) && alpha == 255)
+            if (rd(pane->ptr + P_ALPHA, &alpha, 1) && alpha == pane->applied_alpha)
                 wr8(pane->ptr + P_ALPHA, pane->saved_alpha);
         }
         pane->changed = false;
@@ -157,10 +181,17 @@ static bool context_ready(void) {
 
 static void force_pane(Pane *pane) {
     if (!same_pane(pane)) return;
+    uint32_t phase = 0;
     uint8_t alpha = 0;
-    if (rd(pane->ptr + P_ALPHA, &alpha, 1) && alpha != 255) {
-        if (!pane->changed) pane->saved_alpha = alpha;
-        if (wr8(pane->ptr + P_ALPHA, 255)) { pane->changed = true;  }
+    bool hide = pane->full_map_chrome && snapshot_visible() &&
+        rd(state.widget + 0xa4, &phase, 4) && phase == 0;
+    uint8_t desired = hide ? 0 : 255;
+    if (rd(pane->ptr + P_ALPHA, &alpha, 1) && alpha != desired) {
+        if (!pane->changed || alpha != pane->applied_alpha) pane->saved_alpha = alpha;
+        if (wr8(pane->ptr + P_ALPHA, desired)) {
+            pane->applied_alpha = desired;
+            pane->changed = true;
+        }
     }
 }
 static void prepare_composition(void) {
@@ -289,6 +320,20 @@ static void order_lifecycle(void) {
     }
 }
 
+static bool captured_terrain_bound(void) {
+    if (!state.terrain_bound || !state.bound_texture || state.bound_texture == state.texture) return false;
+    uint64_t full = snapshot_texture();
+    return full && (state.bound_texture == full ||
+                    state.bound_texture == snapshot_hud_texture());
+}
+
+static bool snapshot_visible(void) {
+    uint64_t target = snapshot_texture();
+    return state.full_map_enabled && state.snapshot_open && target && state.terrain_bound &&
+           state.bound_texture == target;
+}
+
+
 static void terrain_lifecycle(void) {
     if (!enter()) return;
     uint32_t phase = 0;
@@ -300,8 +345,12 @@ static void terrain_lifecycle(void) {
        rebinding during the closing animation could be undone later that pass. */
     if (phase != 0) { state.terrain_bound = false; leave(); return; }
     bool want = state.active;
-    if (want == state.terrain_bound) { leave(); return; }
-    uint64_t widget = state.widget, layout = state.layout, texture = state.texture;
+    bool full_map = state.full_map_enabled && state.snapshot_open;
+    uint64_t custom = full_map ? snapshot_texture() :
+        state.block_minimap ? snapshot_hud_texture() : 0;
+    uint64_t texture = custom ? custom : state.texture;
+    if (want == state.terrain_bound && (!want || state.bound_texture == texture)) { leave(); return; }
+    uint64_t widget = state.widget, layout = state.layout;
     const MtHost *host = state.host;
     MtCall args = {0}; args.x[0] = widget + 0x30; args.x[1] = 8;
     uint64_t function = state.base + (want ? 0xa7e320 : 0xa7e660);
@@ -313,6 +362,11 @@ static void terrain_lifecycle(void) {
             if (result != MT_OK || (want && !args.x[0])) ++state.terrain_errors;
             else {
                 state.terrain_bound = want;
+                state.bound_texture = want ? texture : 0;
+                if (want && custom && triage_enabled())
+                    state.host->log(state.mod, MT_LOG_INFO, full_map ?
+                        "LiveMap captured texture bound to the M view." :
+                        "LiveMap captured texture bound to the HUD minimap.");
             }
         }
         leave();
@@ -333,14 +387,18 @@ static void attachment_scale(uint32_t phase) {
         isfinite(percent) && percent >= 25 && percent <= 150;
     float desired[2]; memcpy(desired, original, sizeof desired);
     if (want) {
-        float factor=(float)(percent/100.0);
-        if(state.fullscreen){
-            uint64_t ui=ptr(state.base+0x35618d0);uint32_t size[2];
-            if(!ui||!rd(ui+0x48,size,sizeof size)||size[0]<640||size[0]>16384||size[1]<360||size[1]>16384||original[0]<=0||original[1]<=0){++state.scale_errors;return;}
-            factor=fminf(size[0]*0.90f/(548.0f*original[0]),size[1]*0.90f/(589.0f*original[1]));
-            factor=fminf(factor,fminf(8.0f,fminf(8.0f/original[0],8.0f/original[1])));
+        float factor = (float)(percent / 100.0);
+        if (snapshot_visible()) {
+            uint64_t ui = ptr(state.base + 0x35618d0);
+            uint32_t size[2];
+            if (!ui || !rd(ui+0x48,size,sizeof size) || size[0] < 640 || size[0] > 16384 ||
+                size[1] < 360 || size[1] > 16384 || original[0] <= 0 || original[1] <= 0) return;
+            factor = fminf(size[0] * 0.94f / (MAP_PANE_UNITS * desired[0]),
+                           size[1] * 0.94f / (MAP_PANE_UNITS * desired[1]));
+            factor = fminf(factor, fminf(8.0f / desired[0], 8.0f / desired[1]));
         }
-        desired[0]*=factor;desired[1]*=factor;
+        desired[0] *= factor;
+        desired[1] *= factor;
     }
     if (memcmp(current, desired, sizeof desired)) {
         uint32_t dirty = (flags & ~4u) | 0x20000;
@@ -397,7 +455,7 @@ static bool title_identity(uint64_t widget, uint64_t layout, uint64_t owner) {
 }
 static void title_lifecycle(void) {
     if (!enter()) return;
-    if (!state.valid || !state.active || !state.widget) { leave(); return; }
+    if (!state.valid || !state.active || !state.widget || snapshot_visible()) { leave(); return; }
     uint64_t widget = state.widget, layout = state.layout, owner = ptr(widget + 0x68);
     if ((state.title_last && state.frame - state.title_last < 30) || !title_identity(widget, layout, owner)) { leave(); return; }
     state.title_last = state.frame;
@@ -494,7 +552,11 @@ static bool corner_position(float out[3]) {
     float sx = state.scale_applied[0], sy = state.scale_applied[1];
     if (!isfinite(sx) || !isfinite(sy) || sx <= 0 || sy <= 0 || sx > 8 || sy > 8) return false;
     const float padding = 6, left = 274, right = 274, top = 309, bottom = 280;
-    if(state.fullscreen){out[0]=0;out[1]=-(top-bottom)*sy*0.5f;return true;}
+    if (snapshot_visible()) {
+        out[0] = 0;
+        out[1] = 0;
+        return true;
+    }
     out[0] = state.corner == 0 ? size[0] * .5f - padding - right * sx : size[0] * -.5f + padding + left * sx;
     out[1] = state.corner == 1 ? size[1] * -.5f + padding + bottom * sy : size[1] * .5f - padding - top * sy;
     if (state.host->config_bool(state.mod, "manual_offset")) {
@@ -539,7 +601,7 @@ static void attachment_position(void) {
 void overlay_init(const MtHost *host, MtMod *mod, uint64_t main_base) {
     memset(&state, 0, sizeof state);
     state.host = host; state.mod = mod; state.base = main_base;
-    state.zoom_enabled = true;
+
     atomic_store_explicit(&attachment_root, 0, memory_order_release);
 }
 
@@ -549,6 +611,7 @@ void overlay_bind(uint64_t widget, uint64_t layout, uint64_t texture, uint64_t r
     state.valid = false; state.ready = false; state.active = false; state.startup_refresh = false; state.count = 0; state.anim = 0;
     state.queue_owner = 0; state.queue_layout = 0; state.terrain_bound = false;
     state.zoom_valid = false;
+    state.native_marker_center_valid = false;
     atomic_store_explicit(&attachment_root, 0, memory_order_release);
     state.position_root = 0; state.position_owned = false; state.scale_owned = false;
     state.title_pane = 0; state.title_bound = false; state.title_last = 0;
@@ -573,6 +636,7 @@ void overlay_bind(uint64_t widget, uint64_t layout, uint64_t texture, uint64_t r
         if (!strcmp(name, "Null_All")) state.position_root = pane->ptr;
         if (!strcmp(name, "Null_ani_all")) state.anim = pane->ptr;
         if (!strcmp(name, "txt_stage")) state.title_pane = pane->ptr;
+        pane->full_map_chrome = pane->ptr == state.title_pane || !strcmp(name, "Win_0200_prt_minimap_frame");
         if (!strcmp(name, "Win_0200_base_minimap")) found_base = true;
         ++state.count;
         node = pair[0];
@@ -610,7 +674,8 @@ static void check_availability(void) {
 
 static void startup_capture(void) {
     if (!enter()) return;
-    if (!state.requested || state.valid || state.frame - state.startup_last < 30) { leave(); return; }
+    if ((!state.requested && !(state.full_map_enabled && state.availability_known && state.outdoors)) ||
+        state.valid || state.frame - state.startup_last < 30) { leave(); return; }
     state.startup_last = state.frame;
     uint64_t manager = ptr(state.base + OWNER), vector[2], instances[2];
     if (!manager || !rd(manager + 0x18, vector, sizeof vector) || vector[1] <= 118 || vector[1] > 4096) { leave(); return; }
@@ -636,6 +701,12 @@ static void startup_capture(void) {
     leave();
 }
 
+/* Both terrain UVs and marker coordinates use the same crop in texture space. */
+static MapTextureView snapshot_view(void) {
+    return (MapTextureView){{state.snapshot_center[0], state.snapshot_center[1]},
+                            snapshot_span() / state.snapshot_zoom};
+}
+
 /* Observe the four native UV setter calls and change
    only their caller-owned two-float argument buffer. The original setter
    performs the material update; no host pointer is passed to guest code. */
@@ -646,10 +717,51 @@ void overlay_zoom_uv(uint64_t subject, uint64_t pane, uint64_t vertex,
         !stack || values < stack || values - stack > 0xf8 || (values & 7)) return;
     while (!enter()) platform_yield();
     uint32_t phase=0;
-    bool want = state.zoom_enabled && state.active && state.ready &&
+    if (snapshot_visible() && state.active && state.ready &&
+        subject == state.widget + 0x30 && context_ready() &&
+        rd(state.widget + 0xa4,&phase,4) && phase == 0) {
+        if (vertex == 0 && state.centre_pending) {
+            /* Same player lookup as the minimap path below; the guest call runs outside the guard. */
+            state.centre_pending = false;
+            const uint64_t widget = state.widget;
+            uint64_t players=ptr(state.base+0x3561928), player=players?ptr(players+0x30):0;
+            uint64_t vt=player?ptr(player):0, getter=vt?ptr(vt+0x10):0;
+            const MtHost *host = state.host;
+            bool found = player && getter == state.base+0x2e4084;
+            leave();
+            float position[3];
+            if (found) {
+                MtCall call={0};call.x[0]=player;
+                found = host->call_guest(getter,&call)==MT_OK && call.x[0] && rd(call.x[0],position,sizeof position);
+                for (unsigned i=0;i<3 && found;++i) found=isfinite(position[i]) && fabsf(position[i])<10000000;
+            }
+            while (!enter()) platform_yield();
+            MapTextureGeometry geometry;
+            if (found && state.widget == widget && snapshot_geometry(&geometry)) {
+                const float world[2] = {position[0], position[2]};
+                float centre[2];
+                for (unsigned i=0;i<2;++i) centre[i]=map_world_to_uv(&geometry,i,world[i],SNAPSHOT_WIDTH);
+                if (isfinite(centre[0]) && isfinite(centre[1])) {
+                    /* Nearest view that stays inside the map at this zoom. */
+                    map_clamp(centre, state.snapshot_zoom, snapshot_span());
+                    state.snapshot_center[0]=centre[0]; state.snapshot_center[1]=centre[1];
+                }
+            }
+        }
+        MapTextureView view = snapshot_view();
+        float half = .5f * view.span;
+        float uv[2] = {view.center[0] + ((vertex & 1) ? half : -half),
+                       view.center[1] + ((vertex & 2) ? half : -half)};
+        state.zoom_valid = false;
+        state.zoom_center_valid = false;
+        if (state.host->mem_write(values,uv,sizeof uv) != MT_OK) ++state.zoom_errors;
+        leave();
+        return;
+    }
+    bool want = state.active && state.ready &&
         subject == state.widget + 0x30 && context_ready() &&
         rd(state.widget + 0xa4,&phase,4) && phase == 0;
-    if (!want) { triage_zoom("inactive-menu-or-toggle",NULL,NULL,NULL,NULL,0);leave(); return; }
+    if (!want) { triage_zoom("inactive-or-menu",NULL,NULL,NULL,NULL,0);leave(); return; }
     if (vertex == 0) {
         state.zoom_valid = false; state.zoom_center_valid = false;
         uint64_t widget=state.widget, layout=state.layout;
@@ -677,31 +789,33 @@ void overlay_zoom_uv(uint64_t subject, uint64_t pane, uint64_t vertex,
         /* Native centred-Y is inverted again by ab55a8 when requests
            enter screen coordinates. Terrain UVs and request offsets use +Z. */
         double configured=host->config_number(state.mod,"map_view_distance");
-        float distance=isfinite(configured)?(float)fmax(8400.0,fmin(25200.0,configured)):14400.0f;
+        float distance=isfinite(configured)?(float)fmax(8400.0,fmin(25200.0,configured)):10000.0f;
         float zoom=25200.0f/distance;
-        /* Fixed world coverage, calibrated near the
-           25284-unit region's old1.75x view. Do not clamp per-axis factors to1:
-           a small region can legitimately occupy less than this viewport. */
-        state.zoom_span_world=distance;
         state.icon_factor=1.0f+(zoom-1.0f)*0.5f;
-        for(unsigned i=0;i<2;++i)state.zoom_factor[i]=extent[i]/state.zoom_span_world;
+        for (unsigned i=0;i<2;++i) state.zoom_factor[i]=extent[i]/distance;
         triage_zoom("calculating",position,origin,extent,texture,zoom);
-        float delta[2]={position[0]-origin[0],position[2]-origin[1]};
+        const float world[2]={position[0],position[2]};
+        MapTextureGeometry geometry;
+        bool detailed = captured_terrain_bound() && snapshot_geometry(&geometry);
+        MapTextureView detailed_view = {0};
+        if (detailed) detailed_view = map_player_view(&geometry, world, distance, SNAPSHOT_WIDTH);
         bool outside=false;
         for (unsigned i=0;i<2;++i) {
-            float centre=0.5f+delta[i]/texture[i], half=state.zoom_span_world/(2.0f*texture[i]);
+            float delta=world[i]-origin[i];
+            float centre=detailed?detailed_view.center[i]:.5f+delta/texture[i];
+            float half=detailed?.5f*detailed_view.span:distance/(2.0f*texture[i]);
             outside |= centre-half<0 || centre+half>1;
             if (!isfinite(centre) || !isfinite(half) || half<=0 || half>4 || fabsf(centre)>8) {
                 triage_zoom("invalid-crop",position,origin,extent,texture,zoom);
                 ++state.zoom_errors;leave();return;
             }
-            state.zoom_offset[i]=delta[i]/extent[i]*512.0f;
+            state.zoom_offset[i]=delta/extent[i]*512.0f;
             for (unsigned v=0;v<4;++v) state.zoom_uv[v][i]=centre+(((v>>i)&1)?half:-half);
         }
         state.zoom_valid=true;
         triage_zoom(outside?"applied-outside":"applied",position,origin,extent,texture,zoom);
     }
-    if (state.zoom_valid && state.zoom_enabled) {
+    if (state.zoom_valid) {
         float original[2];
         if (rd(values,original,sizeof original) && isfinite(original[0]) && isfinite(original[1])) {
             if (state.host->mem_write(values,state.zoom_uv[vertex],8)==MT_OK) ++state.zoom_writes;
@@ -711,6 +825,51 @@ void overlay_zoom_uv(uint64_t subject, uint64_t pane, uint64_t vertex,
     leave();
 }
 
+static bool held(const char *key) { return state.host->key_down(state.mod, key) > 0; }
+
+static bool read_map_pad(MtPad *pad) {
+    const MtHost *host = state.host;
+    if (!MT_HOST_HAS(host, pad_block) || !host->pad_block || !host->pad_read) return false;
+    if (!state.pad_checked) {
+        state.pad_supported = host->pad_block(state.mod, 0, NULL) == MT_OK;
+        state.pad_checked = true;
+    }
+    return state.pad_supported && host->pad_read(state.mod, 0, pad) == MT_OK;
+}
+
+static bool block_map_pad(uint32_t buttons, bool left_stick) {
+    if (!state.pad_supported) return false;
+    if (buttons == state.blocked_pad_buttons && left_stick == state.blocked_left_stick) return true;
+    const MtPad mask = {.buttons = buttons, .lx = left_stick ? 1 : 0};
+    if (state.host->pad_block(state.mod, 0, buttons || left_stick ? &mask : NULL) != MT_OK) return false;
+    state.blocked_pad_buttons = buttons;
+    state.blocked_left_stick = left_stick;
+    return true;
+}
+
+static double motion_clock(void) {
+#ifdef _WIN32
+    LARGE_INTEGER ticks, rate;
+    if (QueryPerformanceCounter(&ticks) && QueryPerformanceFrequency(&rate) && rate.QuadPart)
+        return (double)ticks.QuadPart / (double)rate.QuadPart;
+    return GetTickCount64() * .001;
+#else
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0;
+    return (double)now.tv_sec + now.tv_nsec * 1e-9;
+#endif
+}
+
+static MapMotion keyboard_motion(void) {
+    return (MapMotion){
+        (int)held("Right") - (int)held("Left"),
+        (int)held("Down") - (int)held("Up"),
+        (int)(held("PageUp") || held("Keypad +")) - (int)(held("PageDown") || held("Keypad -")),
+        held("Home"),
+        false
+    };
+}
+
 void overlay_frame(uint64_t frame) {
     /* Evaluate on FrameStart with a valid host game context; do not hold
        the overlay guard across guest dispatch. */
@@ -718,11 +877,10 @@ void overlay_frame(uint64_t frame) {
     if (!enter()) return;
     state.frame = frame;
     state.corner = configured_corner();
-    const char *zoom_key = state.host->config_string(state.mod,"zoom_key");
-    bool zoom_down = zoom_key && MT_HOST_HAS(state.host,key_down) && state.host->key_down && state.host->key_down(state.mod,zoom_key);
-    if (zoom_down && !state.zoom_key) { state.zoom_enabled=!state.zoom_enabled; state.zoom_valid=false; }
-    state.zoom_key=zoom_down;
+    state.full_map_enabled = state.host->config_bool(state.mod, "full_map_enabled") != 0;
     bool configured = state.host->config_bool(state.mod, "map_enabled") != 0;
+    const char *style = state.host->config_string(state.mod, "minimap_terrain");
+    state.block_minimap = !style || strcmp(style, "Native") != 0;
     if (configured != state.configured) { state.hidden = false; state.configured = configured; }
     const char *key = state.host->config_string(state.mod, "toggle_key");
     bool down = key && MT_HOST_HAS(state.host, key_down) && state.host->key_down && state.host->key_down(state.mod, key);
@@ -731,21 +889,88 @@ void overlay_frame(uint64_t frame) {
         state.host->log(state.mod, MT_LOG_INFO, state.hidden ? "Minimap off for this session." : "Minimap on for this session.");
     }
     state.toggle_down = down;
-    const char *fullscreen_key=state.host->config_string(state.mod,"fullscreen_key");
-    bool fullscreen_down=fullscreen_key&&MT_HOST_HAS(state.host,key_down)&&state.host->key_down&&state.host->key_down(state.mod,fullscreen_key);
-    uint32_t map_phase=~0u;
-    bool can_enlarge=configured&&!state.hidden&&state.availability_known&&state.outdoors&&context_ready()&&rd(state.widget+0xa4,&map_phase,4)&&map_phase==0;
-    if(fullscreen_down&&!state.fullscreen_key&&can_enlarge)state.fullscreen=!state.fullscreen;
-    state.fullscreen_key=fullscreen_down;
-    if(!configured||state.hidden)state.fullscreen=false;
-    state.requested = configured && !state.hidden && state.availability_known && state.outdoors;
+    const char *notice = NULL;
+    bool controls_notice = false;
+    bool snapshot_down = held("M");
+    bool keyboard_toggle = snapshot_down && !state.snapshot_key;
+    state.snapshot_key = snapshot_down;
+    MtPad pad = {0};
+    bool have_pad = read_map_pad(&pad);
+    if (!have_pad) pad = (MtPad){0};
+    uint32_t pressed = pad.buttons & ~state.previous_pad_buttons;
+    bool pad_open = have_pad && map_shortcut_pressed(pad.buttons, state.previous_pad_buttons) &&
+        state.host->config_bool(state.mod, "full_map_controller_shortcut");
+    if (have_pad) {
+        state.previous_pad_buttons = pad.buttons;
+        if (!(pad.buttons & MAP_SHOULDERS)) state.opening_chord = false;
+        state.pad_release &= pad.buttons;
+    }
+    unsigned terrain_generation = snapshot_generation();
+    if (state.snapshot_generation != terrain_generation || state.snapshot_zoom < 1.0f) {
+        state.snapshot_generation = terrain_generation;
+        state.snapshot_zoom = 1.0f;
+        state.snapshot_center[0] = state.snapshot_center[1] = 0.5f;
+    }
+    uint32_t native_phase = 0;
+    bool outdoors = state.availability_known && state.outdoors;
+    bool has_phase = context_ready() && rd(state.widget + 0xa4, &native_phase, 4);
+    bool can_open = state.full_map_enabled && outdoors && has_phase && native_phase == 0;
+    if (!state.full_map_enabled || (state.availability_known && !state.outdoors) ||
+        (has_phase && native_phase != 0)) state.snapshot_open = false;
+    bool visible = can_open && state.active && snapshot_visible();
+    bool pad_close = visible && have_pad && (pressed & MT_PAD_B);
+    if (state.snapshot_open && (keyboard_toggle || pad_close)) {
+        if (pad_close) state.pad_release |= MT_PAD_B;
+        state.snapshot_open = false;
+        if (triage_enabled())
+            state.host->log(state.mod, MT_LOG_INFO, "LiveMap full map closed.");
+    } else if (!state.snapshot_open && can_open && (keyboard_toggle || pad_open)) {
+        state.snapshot_open = true;
+        state.opening_chord = pad_open;
+        notice = snapshot_asset_status();
+        if (triage_enabled())
+            state.host->log(state.mod, MT_LOG_INFO, "LiveMap full map requested.");
+    }
+    visible = can_open && state.active && snapshot_visible();
+    bool capture_pad = visible && have_pad;
+    bool pad_blocked = block_map_pad(capture_pad ? MAP_ACTION_BUTTONS : state.pad_release, false);
+    if (visible) {
+        double now = motion_clock();
+        float dt = state.map_motion_time ? (float)(now - state.map_motion_time) : 0;
+        state.map_motion_time = now;
+        bool keyboard_fallback = !state.pad_supported;
+        if ((capture_pad && pad_blocked) || keyboard_fallback) {
+            /* The game's own buttons only, so the guide pills always match; a keyboard
+               reaches them through the host's own bindings. Arrow keys etc. are read
+               directly only on a host that cannot report the controller. */
+            MapMotion motion = keyboard_fallback ? keyboard_motion() :
+                map_pad_motion(&pad, pressed, state.opening_chord);
+            if (motion.centre) state.centre_pending = true;
+            map_move(state.snapshot_center, &state.snapshot_zoom, snapshot_span(), motion, dt);
+        }
+        if (!state.map_guide_shown && (pad_blocked || keyboard_fallback)) {
+            notice = !keyboard_fallback ? "Map: D-pad pan, L/R zoom, X fit, Y find me, B close"
+                              : "Map: Arrow keys pan, Page Up/Down zoom, Home fit, M close";
+            controls_notice = true;
+            state.map_guide_shown = true;
+        }
+    } else {
+        state.map_motion_time = 0;
+        state.centre_pending = false;
+        if (!state.snapshot_open) {
+            state.map_guide_shown = false;
+            state.opening_chord = false;
+        }
+    }
+    bool full_map_ready = state.snapshot_open && snapshot_texture();
+    state.requested = outdoors && (full_map_ready || (configured && !state.hidden));
     state.ready = context_ready();
     state.active = state.requested && state.ready && canvas_current(state.canvas);
     if (!state.active) restore();
     if (state.valid && !state.ready) state.valid = false;
     if (triage_enabled()) {
         uint32_t diagnostic_phase=UINT32_MAX;rd(state.widget+0xa4,&diagnostic_phase,4);
-        triage_view(state.zoom_enabled,state.zoom_valid,state.active,diagnostic_phase);
+        triage_view(true,state.zoom_valid,state.active,diagnostic_phase);
     }
     state.natural_alpha = 255;
     if (state.ready) {
@@ -753,11 +978,27 @@ void overlay_frame(uint64_t frame) {
         for (unsigned i = 0; i < state.count; ++i)
             if (state.panes[i].ptr == state.anim && state.panes[i].changed) state.natural_alpha = state.panes[i].saved_alpha;
     }
+    bool prepare_detail = outdoors && has_phase && native_phase == 0 &&
+        (state.full_map_enabled || (state.block_minimap && configured && !state.hidden));
+    uint64_t original = prepare_detail ? state.texture : 0;
+    const MtHost *notify_host = state.host;
+    MtMod *notify_mod = state.mod;
     leave();
+
+    if (original) snapshot_start(original, frame);
     startup_capture();
     terrain_lifecycle();
     title_lifecycle();
     order_lifecycle();
+    if (enter()) {
+        const bool guide_visible = can_open && state.active && state.ready &&
+                                   state.pad_supported && snapshot_visible();
+        leave();
+        map_guide_update(guide_visible, frame);
+    }
+    if (notice && (!controls_notice || !map_guide_controls_shown()) &&
+        MT_HOST_HAS(notify_host, notify) && notify_host->notify)
+        notify_host->notify(notify_mod, notice, 6.0);
 }
 
 void overlay_draw(uint64_t address) {
@@ -787,7 +1028,9 @@ void overlay_alpha(uint64_t address) {
     leave();
 }
 
-static void request_scale_metadata(Request *request, uint64_t description, uint64_t owner) {
+static void full_map_marker(Request *request, const float reference_scale[2]);
+
+static void request_scale_metadata(Request *request, uint64_t description, uint64_t owner, bool is_mask) {
     uint32_t phase = 0, width = 0, height = 0;
     float center_world[3];
     uint64_t display = ptr(state.base + 0x35618d0);
@@ -803,18 +1046,46 @@ static void request_scale_metadata(Request *request, uint64_t description, uint6
         if (!isfinite(state.scale_saved[i]) || fabsf(state.scale_saved[i]) < 0.0001f ||
             !isfinite(request->original_position[i]) || fabsf(request->original_position[i]) > 10000000) return;
         request->factor[i] = state.scale_applied[i] / state.scale_saved[i];
-        if (!isfinite(request->factor[i]) || request->factor[i] < 0.25f || request->factor[i] > (state.fullscreen?8.0f:1.5f)) return;
+        if (!isfinite(request->factor[i]) || request->factor[i] < 0.25f || request->factor[i] > (snapshot_visible() ? 8.0f : 1.5f)) return;
     }
     request->center[0] = center_world[0] * (1920.0f / width) + 960.0f;
     request->center[1] = 540.0f - center_world[1] * (1080.0f / height);
     request->correct_scale = true;
-    request->zoom=state.zoom_enabled && state.zoom_valid && state.zoom_center_valid;
+    if (snapshot_visible()) {
+        const float reference_scale[2] = {1920.0f / width, 1080.0f / height};
+        if (!is_mask) full_map_marker(request, reference_scale);
+        return;
+    }
+    request->zoom=state.zoom_valid && state.zoom_center_valid;
     if (request->zoom) {
         memcpy(request->zoom_factor,state.zoom_factor,sizeof request->zoom_factor);
-        request->icon_factor[0]=request->icon_factor[1]=state.icon_factor;
+        request->icon_factor=state.icon_factor;
         memcpy(request->player_offset,state.zoom_offset,sizeof request->player_offset);
         memcpy(request->zoom_center,state.zoom_center,sizeof request->zoom_center);
     }
+}
+
+static void full_map_marker(Request *request, const float reference_scale[2]) {
+    MapTextureGeometry geometry;
+    float origin[2], extent[2];
+    if (!state.native_marker_center_valid || !snapshot_geometry(&geometry) ||
+        !rd(state.widget + 0xa8, origin, sizeof origin) ||
+        !rd(state.widget + 0xb8, extent, sizeof extent)) return;
+    MapTextureView view = snapshot_view();
+    if (!(view.span > 0) || !isfinite(view.span)) return;
+    for (unsigned i = 0; i < 2; ++i) {
+        if (!isfinite(origin[i]) || !isfinite(extent[i]) || extent[i] < 1 || extent[i] > 10000000) return;
+        /* Native marker anchors are expressed as 512 reference units per map
+           extent, in +X/+Z after ab55a8. Convert their origin and derivative
+           into the same captured texture coordinates used by the terrain. */
+        float pane = MAP_TEXTURE_UNITS * state.scale_applied[i] * reference_scale[i];
+        request->zoom_center[i] = state.native_marker_center[i];
+        map_native_marker_projection(&geometry, &view, i, SNAPSHOT_WIDTH, origin[i], extent[i],
+                                     request->center[i], pane, &request->full_center[i],
+                                     &request->full_factor[i]);
+    }
+    request->full_map = true;
+    request->icon_factor = .75f; /* Hold the fit-view icon size as the camera zooms. */
 }
 
 void overlay_enqueue(uint64_t owner, uint64_t description, uint64_t destination, uint64_t caller, const float *anchor) {
@@ -837,19 +1108,24 @@ void overlay_enqueue(uint64_t owner, uint64_t description, uint64_t destination,
             uint64_t ref = ptr(owner + 0x38), plc = ref ? ptr(ref + 0x10) : 0;
             uint64_t object = plc ? ptr(plc + 0x28) : 0;
             state.queue_layout = object ? ptr(object + 0x10) : 0;
-            request_scale_metadata(&request, description, owner);
-            if (request.zoom && (caller==state.base+0xf6455c || caller==state.base+0xf663e8)) {
+            request.is_mask = caller == state.base+0xf63f20;
+            request.is_cone = caller == state.base+0xf6455c;
+            request_scale_metadata(&request, description, owner, request.is_mask);
+            if ((request.zoom || request.full_map) && (request.is_cone || caller==state.base+0xf663e8)) {
                 request.has_anchor=anchor && isfinite(anchor[0]) && isfinite(anchor[1]) &&
                     fabsf(anchor[0])<10000000 && fabsf(anchor[1])<10000000;
                 if (request.has_anchor) memcpy(request.anchor,anchor,sizeof request.anchor);
-                else memcpy(request.icon_factor,request.zoom_factor,sizeof request.icon_factor); /* Keep native attachment if unavailable. */
+                else if (request.zoom) request.icon_factor=request.zoom_factor[0];
             }
-            if (caller == state.base+0xf63f20) {
-                request.zoom=false;
-                int32_t size[2]; float center[2];
-                state.zoom_center_valid = state.zoom_valid && rd(description+0x18,size,8) &&
-                    size[0]==486 && size[1]==486 && rd(description+0x48,center,8) &&
+            if (request.is_mask) {
+                request.zoom = false;
+                int32_t size[2];
+                float center[2];
+                state.native_marker_center_valid = rd(description+0x18,size,8) &&
+                    size[0]==NATIVE_MASK_UNITS && size[1]==NATIVE_MASK_UNITS && rd(description+0x48,center,8) &&
                     isfinite(center[0]) && isfinite(center[1]);
+                if (state.native_marker_center_valid) memcpy(state.native_marker_center,center,sizeof center);
+                state.zoom_center_valid = state.zoom_valid && state.native_marker_center_valid;
                 if (state.zoom_center_valid) memcpy(state.zoom_center,center,sizeof center);
             }
             state.requests[(destination >> 4) & 1023] = request;
@@ -880,21 +1156,29 @@ void overlay_consume(uint64_t owner, uint64_t address) {
                     /* A record is processed once. Mark before writes so a failed
                        or duplicate observation cannot compound the correction. */
                     request->corrected = true;
+                    float icon_factor = (request->zoom || request->full_map) ? request->icon_factor : 1.0f;
+                    if (!request->is_mask) icon_factor *= .8f;
+                    if (request->is_cone) icon_factor *= 2.0f / 3.0f;
                     for (unsigned i = 0; i < 2; ++i) {
                         float mapped=position[i];
-                        if (request->zoom) {
-                            float anchor=request->has_anchor?request->anchor[i]:mapped;
-                            mapped=request->zoom_center[i]+
-                                (anchor-request->zoom_center[i]-request->player_offset[i])*request->zoom_factor[i]+
-                                (mapped-anchor)*request->icon_factor[i];
+                        float anchor=request->has_anchor?request->anchor[i]:mapped;
+                        if (request->full_map) {
+                            position[i]=request->full_center[i] +
+                                (anchor-request->zoom_center[i])*request->full_factor[i] +
+                                (mapped-anchor)*request->factor[i]*icon_factor;
+                        } else {
+                            if (request->zoom)
+                                mapped=request->zoom_center[i]+
+                                    (anchor-request->zoom_center[i]-request->player_offset[i])*request->zoom_factor[i]+
+                                    (mapped-anchor)*icon_factor;
+                            position[i]=request->center[i]+(mapped-request->center[i])*request->factor[i];
                         }
-                        position[i]=request->center[i]+(mapped-request->center[i])*request->factor[i];
                     }
                     if (state.host->mem_write(address + 0x48, position, sizeof position) != MT_OK) ++state.marker_errors;
                     /* Dimensions are still reference-space integers here. Scale
                        icons, cone and mask once, preserving UVs and rotation. */
                     for (unsigned i = 0; i < 2; ++i) {
-                        int32_t scaled = (int32_t)lroundf(size[i] * request->factor[i] * (request->zoom ? request->icon_factor[i] : 1.0f));
+                        int32_t scaled = (int32_t)lroundf(size[i] * request->factor[i] * icon_factor);
                         size[i] = scaled > 0 ? scaled : 1;
                     }
                     if (state.host->mem_write(address + 0x18, size, sizeof size) != MT_OK) ++state.marker_errors;
@@ -972,15 +1256,15 @@ void overlay_status(void) {
     if (!enter()) return;
     char message[384], zoom_message[256];
     snprintf(message,sizeof message,
-        "Minimap status: active=%d captured=%d ready=%d fullscreen=%d corner=%s title_id=%u title_applies=%llu title_writes=%llu errors(write/title/terrain/canvas/position/scale/markers/availability/composition/order)=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu",
-        state.active,state.valid,state.ready,state.fullscreen,corners[state.corner],state.title_id,
+        "Minimap status: active=%d captured=%d ready=%d corner=%s title_id=%u title_applies=%llu title_writes=%llu errors(write/title/terrain/canvas/position/scale/markers/availability/composition/order)=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu",
+        state.active,state.valid,state.ready,corners[state.corner],state.title_id,
         (unsigned long long)state.title_applies,(unsigned long long)state.title_writes,
         (unsigned long long)state.failures,(unsigned long long)state.title_errors,
         (unsigned long long)state.terrain_errors,0ull,
         (unsigned long long)state.position_errors,(unsigned long long)state.scale_errors,
         (unsigned long long)state.marker_errors,(unsigned long long)state.availability_errors,
         (unsigned long long)state.composition_errors,(unsigned long long)state.order_errors);
-    snprintf(zoom_message,sizeof zoom_message,"Minimap zoom: enabled=%d valid=%d offset=(%.3f,%.3f) span_world=%.3f factors=(%.6f,%.6f) icon_factor=%.3f uv_writes=%llu errors=%llu",state.zoom_enabled,state.zoom_valid,state.zoom_offset[0],state.zoom_offset[1],state.zoom_span_world,state.zoom_factor[0],state.zoom_factor[1],state.icon_factor,(unsigned long long)state.zoom_writes,(unsigned long long)state.zoom_errors);
+    snprintf(zoom_message,sizeof zoom_message,"Minimap zoom: enabled=%d valid=%d offset=(%.3f,%.3f) uv_writes=%llu errors=%llu",1,state.zoom_valid,state.zoom_offset[0],state.zoom_offset[1],(unsigned long long)state.zoom_writes,(unsigned long long)state.zoom_errors);
     bool requested = state.configured && !state.hidden;
     bool available = state.availability_known && state.outdoors && state.ready;
     bool active = state.active;
