@@ -306,6 +306,11 @@ static unsigned live_chunk, live_handle, live_handle_end, expected_chunks, copie
 static uint64_t live_table, live_voxels, live_collection, live_pool, live_started, live_work, next_attempt;
 static unsigned live_edits, live_rebuild;
 static bool live_submitted;
+/* Explored chunks the game had not made resident during the capture. They start
+   blank and are filled through the cell patch path once their voxels can be read. */
+static uint64_t unread[(TABLE_COUNT + 63) / 64];
+static unsigned unread_count, unread_cursor;
+static uint64_t next_unread_attempt;
 
 static bool exposed(int x, int z) {
     unsigned lx = (unsigned)(x - live_capture->x), lz = (unsigned)(z - live_capture->z);
@@ -344,6 +349,8 @@ static bool begin_live(const Scope *scope) {
                      .min_x = WORLD_SIDE, .min_z = WORLD_SIDE, .generation = snapshot_generation()};
     live_capture = map;
     expected_chunks = copied_chunks = missing_chunks = 0;
+    memset(unread, 0, sizeof unread);
+    unread_count = unread_cursor = 0;
     for (unsigned i = 0; i < TABLE_COUNT; ++i) {
         int x0 = (int)(i % TABLE_SIDE) * 32, z0 = (int)(i / TABLE_SIDE) * 32;
         for (unsigned j = 0; j < 16; ++j) {
@@ -587,15 +594,41 @@ static bool read_chunk_into(const Scope *s, unsigned ci, uint64_t slots, uint64_
 
 static bool read_chunk(const Scope *s, unsigned ci) {
     /* Keep only the reduced columns (about 22 KB instead of up to 384 KB of voxels). */
-    LiveColumns *columns = malloc(sizeof *columns);
+    LiveColumns *columns = calloc(1, sizeof *columns);
     if (!columns) return false;
-    if (!read_chunk_into(s, ci, live_table, live_voxels, capture_blocks) ||
-        !snapshot_columns_read(capture_blocks, s->ceiling, columns)) {
-        free(columns);
-        return false;
-    }
+    /* An unreadable chunk keeps empty columns so later cell patches can fill it in. */
     live_capture->chunks[ci].columns = columns;
-    return true;
+    if (read_chunk_into(s, ci, live_table, live_voxels, capture_blocks) &&
+        snapshot_columns_read(capture_blocks, s->ceiling, columns)) return true;
+    memset(columns, 0, sizeof *columns);
+    if (!(unread[ci/64] >> (ci%64) & 1)) {
+        unread[ci/64] |= UINT64_C(1) << (ci%64);
+        ++unread_count;
+    }
+    return false;
+}
+
+/* Check one blank chunk now and then; once readable, queue its cells for patching. */
+static void advance_unread(const Scope *s, uint64_t frame) {
+    if (!unread_count || frame < next_unread_attempt || !snapshot_can_patch()) return;
+    next_unread_attempt = frame + 30;
+    unsigned ci = unread_cursor;
+    while (!(unread[ci/64] >> (ci%64) & 1)) ci = (ci + 1) % TABLE_COUNT;
+    unread_cursor = (ci + 1) % TABLE_COUNT;
+    if (snapshot_chunk_visible(ci)) {
+        uint64_t table = ptr(s->world + SLOT_TABLE), voxels = ptr(s->world + VOXELS);
+        if (!read_chunk_into(s, ci, table, voxels, patch_blocks)) return;
+        platform_rwlock_write(&dirty_lock);
+        for (unsigned j = 0; j < 16; ++j) {
+            unsigned cell = (ci/TABLE_SIDE*4 + j/4) * 256 + ci%TABLE_SIDE*4 + j%4;
+            if (snapshot_cell_visible(cell)) mark_dirty(cell);
+        }
+        platform_rwlock_write_unlock(&dirty_lock);
+        log_line("LiveMap unread chunk now resident chunk=%u,%u remaining=%u",
+                 ci%TABLE_SIDE, ci/TABLE_SIDE, unread_count - 1);
+    }
+    unread[ci/64] &= ~(UINT64_C(1) << (ci%64));
+    --unread_count;
 }
 
 static void advance_patch(const Scope *s, uint64_t frame) {
@@ -647,12 +680,15 @@ static void advance_live(const Scope *scope, uint64_t frame) {
     }
     live_work += now_us() - started;
     if (live_chunk < TABLE_COUNT || live_handle < live_handle_end) return;
-    if (missing_chunks || !live_unchanged(scope)) {
-        cancel_capture(frame, missing_chunks ? "explored chunks missing" : "source changed at completion");
+    /* Explored chunks the game has not loaded stay blank until they become readable,
+       but a capture with no readable chunk at all is retried. */
+    if (!copied_chunks || !live_unchanged(scope)) {
+        cancel_capture(frame, !copied_chunks ? "no explored chunk readable" : "source changed at completion");
         return;
     }
-    log_line("LiveMap capture complete area=%u layer=%u chunks=%u/%u objects=%llu elapsed_ms=%llu work_ms=%llu",
-             scope->area, scope->layer, copied_chunks, expected_chunks, (unsigned long long)live_capture->object_count,
+    log_line("LiveMap capture complete area=%u layer=%u chunks=%u/%u unread=%u objects=%llu elapsed_ms=%llu work_ms=%llu",
+             scope->area, scope->layer, copied_chunks, expected_chunks, missing_chunks,
+             (unsigned long long)live_capture->object_count,
              (unsigned long long)((now_us() - live_started) / 1000), (unsigned long long)(live_work / 1000));
     if (live_capture->object_count > 1)
         qsort(live_capture->objects, live_capture->object_count, sizeof *live_capture->objects, live_object_order);
@@ -705,6 +741,7 @@ void terrain_region_frame(uint64_t frame) {
     if (live_submitted) {
         if (snapshot_has_surface()) advance_object_update(&scope, frame);
         advance_patch(&scope, frame);
+        advance_unread(&scope, frame);
         if (snapshot_has_surface()) step_object_scan(&scope, frame);
         return;
     }
