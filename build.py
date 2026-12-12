@@ -17,8 +17,9 @@ ROOT = Path(__file__).resolve().parent
 # Recompia's launcher (0.25.3, modtopia_ffi.rs GAME_VERSION) plans mod hooks for game 2.0.1 even on a 3.0.0 dump, so its Set up
 # only reads hooks."2.0.1". While on, the package's hooks."2.0.1" carry the 3.0.0 entries (mod.toml in the repo keeps the real ones).
 # The runtime checks hooks."3.0.0" on a 3.0.0 game, so the package keeps working once Recompia plans for 3.0.0; on a 2.0.1 game the
-# mod stops with a hook mismatch, so 2.0.1 players stay on 0.4.2. Turn off once Recompia plans hooks for the game's real version.
-RECOMPIA_HOOK_PLAN_WORKAROUND = True
+# mod stops with a hook mismatch, so 2.0.1 players stay on 0.4.2. Recompia 0.25.4 plans for the game's real version (#1299), so it
+# is off: the package carries the real entries for both versions (only 0.4.3 was built with it on).
+RECOMPIA_HOOK_PLAN_WORKAROUND = False
 WORKAROUND_GAME_NOTE = "Needs Pokopia 3.0.0; on 2.0.1 use Minimap 0.4.2. "   # starts the packaged description while the workaround is on
 TARGETS = {
     "windows-x64": ("x86_64-windows-gnu", "mod.dll"),

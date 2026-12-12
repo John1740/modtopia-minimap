@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.4
+
+- One package for Pokopia 3.0.0 and 2.0.1 again. On Recompia with game 3.0.0, it needs Recompia 0.25.4 or newer, which builds mod hooks for 3.0.0; on older versions the minimap stays off.
+- Replaces the 0.4.3 workaround build: its file name no longer ends in `-pokopia-3.0.0`.
+- On Recompia's in-game Settings page, *Show all Pokemon* and *Open full map with L + R* are still missing on 3.0.0 because of a Recompia bug. Change them in the launcher's Mods page.
+- This remains a beta.
+
 ## 0.4.3
 
 - Support Pokopia 3.0.0. This release needs game 3.0.0: on 2.0.1, keep using 0.4.2.
