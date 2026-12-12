@@ -26,7 +26,7 @@ private diagnostics source is needed to compile it or run synthetic tests.
   native tests and the explicit seven-file package allowlist.
 - `tests/settings_history.toml`: every setting key any release has shipped.
 - `scripts/toolchain.json`: official Zig 0.17.0 download URLs and SHA-256 hashes.
-- `.github/workflows/build.yml`: native Windows/Linux builds and prereleases.
+- `.github/workflows/build.yml`: native Windows/Linux builds and releases.
 
 Run `python build.py` to compile both platforms and create one `.pkmod`
 in `dist/<version>/`. Native tests run for the matching host; cross-compiled
@@ -77,13 +77,14 @@ checks and hook declarations deliberately if adding game-version support.
 3. Commit and push the source to `main`. Review the two GitHub Actions build jobs.
 4. Create and push a matching tag, for example `v0.1.0`.
 5. The tag workflow verifies the version, runs both native builds/tests,
-   combines their binaries into one `.pkmod`, and creates a GitHub **prerelease**
-   with that package and its checksum. It publishes
-   only when all build jobs pass. Stable releases remain a separate decision.
+   combines their binaries into one `.pkmod`, and creates a GitHub release, marked
+   as the latest, with that package and its checksum. It publishes only when all
+   build jobs pass.
 
-The version and filename do not need a beta suffix. Once platform testing passes,
-edit the same GitHub release and clear its prerelease flag; no rebuild or new
-version is needed. Update the documented platform status when tests are confirmed.
+The Modtopia hub follows the latest release that is not a pre-release (checked
+every hour), so a tagged release reaches the hub and Recompia's mod list by itself.
+The version and filename do not need a beta suffix; the README and changelog say
+it is a beta. For a tester-only build, mark its release as a pre-release by hand.
 
 Use a new version/tag for code changes; do not replace an existing release's binaries.
 The original SDK copyright/license must remain in source and packages.

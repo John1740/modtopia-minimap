@@ -2,12 +2,13 @@ id = "minimap"
 name = "Minimap"
 version = "0.4.4"
 authors = ["John"]
-description = "Outdoor minimap and full map with an optional block-by-block terrain view drawn from the game's own data. Adjustable size, viewing distance and corner placement. No network access."
+description = "Adds a minimap to the HUD and a full map you can open in game (M or L + R). Shows a detailed block-by-block view of your island that updates as you build, or the game's own map."
 license = "MIT"
 loader = ">=0.6.2 <1.0.0"
 game = ["2.0.1", "3.0.0"]
 platforms = ["windows-x64", "linux-x64"]
 affects = "visual"
+tags = ["hud"]
 
 [[settings]]
 key = "map_enabled"

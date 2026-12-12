@@ -140,7 +140,7 @@ This builds both binaries and creates one `.pkmod` with its checksum in
 other platforms need their own testing.
 
 GitHub Actions builds and tests each platform on its corresponding OS, then
-combines them into one package. Pushing a matching version tag creates a prerelease.
+combines them into one package. Pushing a matching version tag creates a release.
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the release procedure.
 
 ## License
