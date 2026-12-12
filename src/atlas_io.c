@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "atlas_io.h"
+#include "game_layout.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -183,20 +184,28 @@ static bool make_directories(char *directory) {
 #endif
 
 /* The cache holds one atlas. Bump the number whenever atlas_build.c draws anything
-   differently: the new build then writes a new file and removes the older ones. */
-#define ATLAS_CACHE_PREFIX "pokopia-2.0.1-atlas-v"
-#define ATLAS_CACHE_FILE ATLAS_CACHE_PREFIX "13.bin"
+   differently: the new build then writes a new file and removes the older ones.
+   Each game version has its own file (pokopia-<version>-atlas-v<n>.bin). */
+#define ATLAS_CACHE_VERSION "13"
+typedef struct { char prefix[48], file[64]; } CacheName;
+static CacheName cache_name(void) {
+    CacheName name;
+    snprintf(name.prefix, sizeof name.prefix, "pokopia-%s-atlas-v", G->version);
+    snprintf(name.file, sizeof name.file, "%s" ATLAS_CACHE_VERSION ".bin", name.prefix);
+    return name;
+}
 
 static bool cache_paths(AtlasPath dir[ATLAS_PATH], AtlasPath file[ATLAS_PATH]) {
-    return cache_directory(dir) && atlas_path_join(file, dir, ATLAS_CACHE_FILE);
+    return cache_directory(dir) && atlas_path_join(file, dir, cache_name().file);
 }
 
 /* An older atlas (our prefix, .bin) or the temporary file of an interrupted write
    (.tmp on Windows, .atlas-XXXXXX elsewhere). Called after the current file is in place. */
 static bool stale_name(const char *name) {
-    const size_t n = strlen(name), prefix = strlen(ATLAS_CACHE_PREFIX);
-    if (!strcmp(name, ATLAS_CACHE_FILE)) return false;
-    if (n > prefix + 4 && !strncmp(name, ATLAS_CACHE_PREFIX, prefix))
+    const CacheName ours = cache_name();
+    const size_t n = strlen(name), prefix = strlen(ours.prefix);
+    if (!strcmp(name, ours.file)) return false;
+    if (n > prefix + 4 && !strncmp(name, ours.prefix, prefix))
         return !strcmp(name + n - 4, ".bin") || !strcmp(name + n - 4, ".tmp");
     return !strncmp(name, ".atlas-", 7);
 }

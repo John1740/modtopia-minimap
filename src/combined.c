@@ -2,6 +2,7 @@
 /* Bounded observational experiment: no guest writes/calls, waits or rejection.
    A stored pointer is not ownership. Unobserved transitions remain unknown. */
 #include "combined.h"
+#include "game_layout.h"
 #include "platform.h"
 #include "trace.h"
 #include "native_cache.h"
@@ -278,17 +279,17 @@ void combined_bind(MtHookCtx *ctx,bool overlay){last_bind.valid=false;if(!atomic
     if(!rd(wrapper,raw,sizeof raw))return;
     uint64_t bind_descriptor=0;
     bool bind_descriptor_observed=(uint32_t)raw[0]==2&&raw[1]&&raw[1]<=UINT64_MAX-0x40&&
-        ptr(raw[1])==base+0x3401ca8&&rd(raw[1]+0x38,&bind_descriptor,8);
+        ptr(raw[1])==base+G->vt_combined_view&&rd(raw[1]+0x38,&bind_descriptor,8);
     if(!lock())return;Owner *o=owner_at(a);
     if(o&&o->alive&&o->consume&&o->admitted&&o->request==req&&o->thread==thread_id()){
         o->phase=2;o->wrapper=wrapper;
         Slot *s=slot_at(wrapper,false);View *v=(uint32_t)raw[0]==2?view_at(raw[1],true):NULL;if(v){
             /* A missed constructor stays unknown. A verified live binding can
                start a separately labelled observation interval from here on. */
-            if(!v->created&&!v->associated&&ptr(v->address)==base+0x3401ca8){v->epoch=++identity_seq;v->associated=true;v->retire=v->teardown=v->returned=0;v->loss_at_create=atomic_load(&loss);++map_associations;}
+            if(!v->created&&!v->associated&&ptr(v->address)==base+G->vt_combined_view){v->epoch=++identity_seq;v->associated=true;v->retire=v->teardown=v->returned=0;v->loss_at_create=atomic_load(&loss);++map_associations;}
             if(!v->created&&!v->associated)++unknown_view_binds;
             if(v->created)++map_creation_binds;else if(v->associated)++map_association_binds;
-            if(!v->name[0]&&ptr(v->address)==base+0x3401ca8){uint64_t label=ptr(v->address+0x10);v->descriptor=ptr(v->address+0x38);v->backing=ptr(v->address+0x40);for(unsigned n=0;n<64&&label;++n){unsigned char ch;if(label>UINT64_MAX-n||!rd(label+n,&ch,1)||!ch)break;v->name[n]=ch>=32&&ch<127?(char)ch:'?';}}
+            if(!v->name[0]&&ptr(v->address)==base+G->vt_combined_view){uint64_t label=ptr(v->address+0x10);v->descriptor=ptr(v->address+0x38);v->backing=ptr(v->address+0x40);for(unsigned n=0;n<64&&label;++n){unsigned char ch;if(label>UINT64_MAX-n||!rd(label+n,&ch,1)||!ch)break;v->name[n]=ch>=32&&ch<127?(char)ch:'?';}}
             v->tracked=true;v->last_owner=a;v->last_request=req;v->last_key=ptr(req+8);}
         last_bind.id=(Identity){.owner=a,.birth=o->birth,.registration=o->registration,.reset=o->reset,.consume=o->consume,.group=o->group,.request=req,.key=ptr(req+8),.wrapper=wrapper,
             .slot_write=s&&s->birth==o->birth?s->write:0,.view=(uint32_t)raw[0]==2?raw[1]:0,.view_epoch=v?v->epoch:0,.view_publication=v?v->publication:0,.descriptor=v?v->descriptor:0,.bind_descriptor=bind_descriptor,.teardown_at_bind=v?v->teardown:0,.bind_descriptor_observed=bind_descriptor_observed,.coverage=coverage_epoch,.loss_at_bind=atomic_load(&loss),.origin=overlay?1:0,.reset_known=o->reset_known,.view_known=v&&(v->created||v->associated),.view_creation_observed=v&&v->created,.view_publication_interval=v&&v->publication_interval};
@@ -330,7 +331,7 @@ static void check_read(unsigned stage,uint64_t actual_view,uint64_t descriptor){
 }
 static void read_event(MtHookCtx *ctx,unsigned which){
     uint64_t sp=host->reg_get(ctx,MT_REG_SP),token=host->reg_get(ctx,2);
-    if(host->reg_get(ctx,30)!=base+0x1f65878)return;
+    if(host->reg_get(ctx,30)!=base+G->combined_view_load)return;
     if(which==0){reading.valid=false;reading.view_loaded=false;uint64_t data=host->reg_get(ctx,20),offset=host->reg_get(ctx,26),packet=host->reg_get(ctx,21),bytes[12];
         if(data>UINT64_MAX-offset||!cpu.valid||cpu.packet!=packet||!lock())return;
         Command *candidate=command_at(data+offset);bool tracked=candidate&&candidate->geometry&&candidate->expected.wrapper==token;unlock();
@@ -355,7 +356,7 @@ static void view_event(MtHookCtx *ctx,unsigned kind){
         if(finalizing.view==a&&finalizing.sp>=0x20&&sp==finalizing.sp-0x20&&v&&v->epoch==finalizing.epoch){v->returned=event(65,a,v->epoch,v->teardown,0)->seq;}else ++unsupported;
         finalizing.view=0;unlock();return;
     }
-    if(kind==0||kind==1){if(ptr(a)!=base+0x3401ca8)return;descriptor=ptr(a+0x38);backing=ptr(a+0x40);}
+    if(kind==0||kind==1){if(ptr(a)!=base+G->vt_combined_view)return;descriptor=ptr(a+0x38);backing=ptr(a+0x40);}
     if(!a||!view_lock(kind,a))return;View *v=view_at(a,false);if(!v)v=candidate_at(a,kind<=1);View previous=v?*v:(View){0};View recorded={0};bool emit=false;
     if(v){
         if(kind==0){*v=(View){.address=a,.epoch=++identity_seq,.created=true,.tracked=previous.tracked,.descriptor=descriptor,.backing=backing,.loss_at_create=atomic_load(&loss)};memcpy(v->name,name,sizeof name);++view_creations;}
@@ -379,8 +380,8 @@ static void copy_enter(MtHookCtx *ctx){
     if(copy_depth>8){++copy_depth;return;}
     uint64_t id=0,route=0,batch=0,stage=0;
     if(lock()){id=++identity_seq;Packet *prior=packet_at(host->reg_get(ctx,1),false);if(prior){prior->id=id;prior->complete=false;}
-        if(staging.valid&&host->reg_get(ctx,30)==base+0x223792c&&staging.sp>=0x60&&host->reg_get(ctx,MT_REG_SP)==staging.sp-0x60&&host->reg_get(ctx,0)==staging.backend+0x420){route=2;batch=staging.batch;stage=staging.receiver;}
-        else if(writer.bundle&&host->reg_get(ctx,30)==base+0x1f9ccc8)route=1;
+        if(staging.valid&&host->reg_get(ctx,30)==base+G->combined_staging&&staging.sp>=0x60&&host->reg_get(ctx,MT_REG_SP)==staging.sp-0x60&&host->reg_get(ctx,0)==staging.backend+0x420){route=2;batch=staging.batch;stage=staging.receiver;}
+        else if(writer.bundle&&host->reg_get(ctx,30)==base+G->combined_writer)route=1;
         unlock();
     }
     copying[copy_depth++]=(__typeof__(copying[0])){host->reg_get(ctx,1),host->reg_get(ctx,MT_REG_SP),id,route,batch,stage};
@@ -388,7 +389,7 @@ static void copy_enter(MtHookCtx *ctx){
 static void copy_done(MtHookCtx *ctx){
     if(!copy_depth){if(lock()){++unsupported;unlock();}return;}--copy_depth;if(copy_depth>=8)return;
     __typeof__(copying[0]) call=copying[copy_depth];uint64_t p=host->reg_get(ctx,19),sp=host->reg_get(ctx,MT_REG_SP),data=ptr(p+0x18);uint32_t count=0;
-    if(!call.id||call.packet!=p||call.sp<0x50||sp!=call.sp-0x50||ptr(p)!=base+0x33fcb98||data!=p+0x30||!rd(p+0x20,&count,4)){if(lock()){++unsupported;unlock();}return;}
+    if(!call.id||call.packet!=p||call.sp<0x50||sp!=call.sp-0x50||ptr(p)!=base+G->vt_combined_packet||data!=p+0x30||!rd(p+0x20,&count,4)){if(lock()){++unsupported;unlock();}return;}
     if(count>NSCAN||data>UINT64_MAX-(uint64_t)count*0x60){if(lock()){++scan_truncated;unlock();}return;}
     bool route_valid=call.route==1;
     if(lock()){Batch *b=batch_at(call.batch);if(call.route==2&&b)route_valid=region(p,0x30+(uint64_t)count*0x60,b->a,b->asize);unlock();}
@@ -415,7 +416,7 @@ static void batch_begin(MtHookCtx *ctx){uint64_t fp=host->reg_get(ctx,29),storag
     if(slot){b.id=++identity_seq;*slot=b;parent_batch=b.id;}else ++unsupported;unlock();
 }
 static void stage_begin(MtHookCtx *ctx){staging.valid=false;uint64_t receiver=host->reg_get(ctx,0),method=host->reg_get(ctx,8);
-    if(method!=base+0x22377e0||ptr(receiver)!=base+0x3434cb0)return;
+    if(method!=base+G->combined_submit||ptr(receiver)!=base+G->vt_combined_receiver)return;
     uint64_t bundle=ptr(receiver+8),a=ptr(receiver+0x18),q=ptr(receiver+0x20),qbase=ptr(q),head[2]={0};uint32_t qs=0;rd(q+0xc,&qs,4);
     if(!rd(receiver+0x38,head,sizeof head)||!lock())return;
     for(unsigned i=0;i<NBATCH;++i){Batch *b=&batches[i];if(b->active&&b->bundle==bundle&&b->a==ptr(a)&&b->q==qbase&&b->qsize==qs&&receiver>=b->stages&&(receiver-b->stages)%0x58==0&&(receiver-b->stages)/0x58<b->count){

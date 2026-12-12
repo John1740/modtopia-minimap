@@ -1,6 +1,7 @@
 
 /* SPDX-License-Identifier: MIT */
 #include "atlas_io.h"
+#include "game_layout.h"
 #include "map_worker.h"
 #include <inttypes.h>
 #include <math.h>
@@ -81,25 +82,15 @@ static int valid_colour(const TextureInfo *info) {
     return info->magic == TEX_MAGIC && (info->format == 0x25 || info->format == 0x38)
         && info->depth == 1 && info->levels == 1 && info->samples <= 1;
 }
-/* These relocations belong to the shared Pokopia 2.0.1 guest image.
+/* These relocations belong to the game's guest image (game_layout.c, in this order).
    The host controls the token and the NVN object representation. */
 enum Proc {
     POOL_DEFAULTS, POOL_DEVICE, POOL_STORAGE, POOL_FLAGS, POOL_INIT, POOL_FLUSH, POOL_ADDRESS,
     QUEUE_DEFAULTS, QUEUE_DEVICE, QUEUE_INIT, QUEUE_SUBMIT, QUEUE_FLUSH,
     CMD_INIT, CMD_MEMORY, CMD_BEGIN, CMD_END, CMD_COPY, CMD_FENCE, SYNC_INIT, SYNC_WAIT, PROC_COUNT
 };
-static const struct { uint32_t got, slot; } procedures[PROC_COUNT] = {
-    [POOL_DEFAULTS] = {0x34a6ab0, 0x36cc268}, [POOL_DEVICE] = {0x34a6aa8, 0x36cc260},
-    [POOL_STORAGE] = {0x34a6ab8, 0x36cc270}, [POOL_FLAGS] = {0x34a6ac0, 0x36cc278},
-    [POOL_INIT] = {0x34a6ae8, 0x36cc2a0}, [POOL_FLUSH] = {0x34a6b08, 0x36cc2c0},
-    [POOL_ADDRESS] = {0x34a6b18, 0x36cc2d0}, [QUEUE_DEFAULTS] = {0x34a67f0, 0x36cbfa8},
-    [QUEUE_DEVICE] = {0x34a67e8, 0x36cbfa0}, [QUEUE_INIT] = {0x34a68a0, 0x36cc058},
-    [QUEUE_SUBMIT] = {0x34a68b8, 0x36cc070}, [QUEUE_FLUSH] = {0x34a68c0, 0x36cc078},
-    [CMD_INIT] = {0x34a63c0, 0x36ccaa0}, [CMD_MEMORY] = {0x34a63f0, 0x36ccad8},
-    [CMD_BEGIN] = {0x34a6400, 0x36ccb20}, [CMD_END] = {0x34a6408, 0x36ccb28},
-    [CMD_COPY] = {0x34a6578, 0x36cce20}, [CMD_FENCE] = {0x34a7498, 0x36ccf08},
-    [SYNC_INIT] = {0x34a7548, 0x36ccff0}, [SYNC_WAIT] = {0x34a7568, 0x36cd010},
-};
+_Static_assert(PROC_COUNT == LAYOUT_NVN_PROCS, "one GOT slot per NVN procedure");
+#define procedures (G->nvn)
 
 
 enum { PAGE_BYTES = 4096, BAND_ROWS = 256, BAND_BYTES = SNAPSHOT_WIDTH * BAND_ROWS * 4,
@@ -175,11 +166,10 @@ static bool select_graphics_host(void) {
         upload.entry[i] = value;
     }
     if (detected == RECOMPIA) {
-        /* Exact guest names in the 2.0.1 image, in TextureInfo query order. */
-        const uint32_t names[] = {0x27a5381, 0x27703bf, 0x279371d, 0x2778ba7,
-                                  0x27703d8, 0x27703f0, 0x27cbe2a, 0x27e9b0f};
-        if (!recompia_proc(0x27704ec, &queue_finish)) return false;
-        for (unsigned i = 0; i < sizeof names / sizeof *names; ++i)
+        /* Exact guest names in the game image, in TextureInfo query order. */
+        const uint32_t *names = G->snapshot_names;
+        if (!recompia_proc(G->str_queue_finish, &queue_finish)) return false;
+        for (unsigned i = 0; i < LAYOUT_SNAPSHOT_NAMES; ++i)
             if (!recompia_proc(names[i], &texture_queries[i])) return false;
     }
     graphics_host = detected;
@@ -202,13 +192,13 @@ static int setup_copy(void) {
         (!load(device, &magic, sizeof magic) || magic != DEVICE_MAGIC))) return 0;
 
     /* Stage owned guest bytes and keep the SDK objects outside that range. */
-    uint64_t tag = word(base + 0x34aa6a0);
+    uint64_t tag = word(base + G->alloc_tag);
     uint8_t tag_byte;
     if (!load(tag, &tag_byte, 1)) return 0;
     MtCall alloc = {0};
     alloc.x[0] = ARENA_BYTES;
     alloc.x[1] = tag;
-    if (host->call_guest(base + 0x2747930, &alloc) != MT_OK || !alloc.x[0] ||
+    if (host->call_guest(base + G->guest_alloc, &alloc) != MT_OK || !alloc.x[0] ||
         alloc.x[0] > UINT64_MAX - ARENA_BYTES) return 0;
     uint64_t aligned = (alloc.x[0] + PAGE_BYTES - 1) & ~(uint64_t)(PAGE_BYTES - 1);
     upload.pool = aligned;
@@ -336,13 +326,13 @@ static bool inspect_texture(uint64_t object, TextureInfo *info) {
 static int allocate_texture(uint64_t original, unsigned variant) {
     unsigned side = variant == FULL ? SNAPSHOT_WIDTH : SNAPSHOT_WIDTH / HUD_BOX_SIZE;
     TextureInfo native, test;
-    uint64_t mgr = word(base + 0x36d6f68);
+    uint64_t mgr = word(base + G->texture_manager);
     uint64_t original_tex = native_texture(original);
     if (!mgr || !inspect_texture(original_tex, &native) ||
         native.width != 1024 || native.height != 1024) return 0;
     MtCall args = {0};
     args.x[0] = mgr; args.x[1] = side; args.x[2] = side; args.x[3] = 1;
-    if (host->call_guest(base + 0x1796810, &args) != MT_OK || !args.x[0] || args.x[0] == original)
+    if (host->call_guest(base + G->texture_create, &args) != MT_OK || !args.x[0] || args.x[0] == original)
         return 0;
     uint64_t candidate = args.x[0], candidate_texture = native_texture(candidate);
     if (!candidate_texture || candidate_texture == original_tex || word(candidate) != word(original) ||

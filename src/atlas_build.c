@@ -1,4 +1,4 @@
-/* Read-only atlas generation from Pokopia 2.0.1 game data. */
+/* Read-only atlas generation from Pokopia 2.0.1 or 3.0.0 game data. */
 #include "atlas_io.h"
 #include <stdint.h>
 #include <stdio.h>
@@ -12,7 +12,8 @@
 #include "pkreader.h"
 #include "pkicons.h"
 
-enum { ITEMS = 4600, BLOCKS = 2048, PARTS = 4096,
+/* ITEMS: item ids stay below 6000 (the game's own limit 0x176f in 3.0.0; 2.0.1 used 4600). */
+enum { ITEMS = 6000, BLOCKS = 2048, PARTS = 4096,
        TILE_BYTES = 16*16*4, SPRITE_BYTES = 24*24*4, MAX_BYTES = 32*1024*1024 };
 typedef struct { uint8_t *p; size_t n; } Blob;
 typedef struct { FILE *file; uint64_t offset, size; } Span;
@@ -463,8 +464,18 @@ static void fallback_tile(uint8_t *p) {
 /* The game data the atlas reads (mit-native-rules REPORT.txt sections 1-3): each table
    is a 64-byte header whose first word is the row count, then fixed-size rows. A table is
    usable when it holds every row this file indexes; anything shorter stops the build. */
+/* The archive's entry count tells the game version apart (2.0.1: the bound of the game's own
+   lookup, main+0x1121c70). 3.0.0 moved every table four entries on and inserted bytes into the
+   part row: category +0x35 -> +0x3a, liquid +0x37 -> +0x3c (the same five liquid parts). */
+typedef struct {
+    unsigned archive_entries, blocks, parts, variations, sizes, models;
+    unsigned part_stride, part_category, part_liquid;
+} GameData;
+static const GameData GAME_DATA[] = {
+    {12298, 34, 40, 41, 42, 44, 80, 0x35, 0x37}, /* 2.0.1 */
+    {12897, 38, 44, 45, 46, 48, 84, 0x3a, 0x3c}, /* 3.0.0 */
+};
 enum {
-    GAME_ARCHIVE_ENTRIES = 0x300a, /* the bound of the game's own lookup, main+0x1121c70 */
     TABLE_HEADER = 64,
     SIZE_ROWS = 255                /* model +0x5b picks a size row; 255 means none */
 };
@@ -489,22 +500,26 @@ uint8_t *generate_game_atlas(const AtlasPath *override_path,size_t *size,unsigne
     *size=0; *tiles=0; *sprites=0;
     if (!(override_path ? open_rom(&s.rom,override_path) : atlas_rom_path(path) && open_rom(&s.rom,path))) goto done;
     s.io=(pk_io){&s.rom,io_open,io_read,io_close};
-    if (pk_archive_open_io(&s.archive,&s.io,"LI_C0_R.IDX","LD_C0_R.BIN")!=PK_OK ||
-        pk_archive_count(s.archive)!=GAME_ARCHIVE_ENTRIES) goto done;
+    if (pk_archive_open_io(&s.archive,&s.io,"LI_C0_R.IDX","LD_C0_R.BIN")!=PK_OK) goto done;
+    const GameData *data = NULL;
+    for (unsigned i = 0; i < sizeof GAME_DATA / sizeof *GAME_DATA; ++i)
+        if (pk_archive_count(s.archive) == GAME_DATA[i].archive_entries) data = &GAME_DATA[i];
+    if (!data) goto done;
+    const unsigned stride = data->part_stride, category_at = data->part_category, liquid_at = data->part_liquid;
     const GameTable tables[] = {
-        {34, BLOCKS, 16, &block},  /* voxel id -> +8 part */
-        {40, PARTS, 80, &part},    /* part -> +6 item, +0x35 category, +0x37 liquid */
-        {41, PARTS, 16, &var},     /* variation -> +0 model, +4 part */
-        {42, SIZE_ROWS, 4, &dims},    /* size row -> width, height, depth */
-        {44, PARTS, 100, &model},  /* model -> +0x4a.. connecting meshes, +0x5b size row */
+        {data->blocks, BLOCKS, 16, &block},       /* voxel id -> +8 part */
+        {data->parts, PARTS, stride, &part},      /* part -> +6 item, category, liquid */
+        {data->variations, PARTS, 16, &var},      /* variation -> +0 model, +4 part */
+        {data->sizes, SIZE_ROWS, 4, &dims},       /* size row -> width, height, depth */
+        {data->models, PARTS, 100, &model},       /* model -> +0x4a.. connecting meshes, +0x5b size row */
     };
     if (!load_tables(&s, tables, sizeof tables / sizeof tables[0])) goto done;
     if (pk_assets_open_io(&s.assets,&s.io,"motor_asset_re/KIDS_PLATFORM_OUNCE")!=PK_OK ||
         pk_icons_build(&s.icons,s.assets,NULL)!=PK_OK) goto done;
     /* Terrain from the game's own tables (main+0x202518, 0x1046658):
-       voxel id -> table 34 row +8 part (valid 1..0xfff) -> table 40 part row.
-       Part +0x35 (signed) is the map category: <= 0 is see-through.
-       Part +0x37 == 8 marks the five liquid parts; their category (1..5) picks the liquid.
+       voxel id -> blocks row +8 part (valid 1..0xfff) -> part row.
+       The part's category byte (signed) is the map category: <= 0 is see-through.
+       Liquid byte == 8 marks the five liquid parts; their category (1..5) picks the liquid.
        Otherwise the voxel is ground and its tile comes from the part's item (+6).
        Ids 0x486..0x7ff are object references and never ground (kind 0). */
     unsigned lookup[BLOCKS]={0};
@@ -513,10 +528,10 @@ uint8_t *generate_game_atlas(const AtlasPath *override_path,size_t *size,unsigne
     for (unsigned i=1;i<ATLAS_OBJECT_REFERENCE;++i) {
         unsigned p=u16(block.p+64+i*16+8);
         if (!p || p>=PARTS) continue;
-        const uint8_t *row=part.p+64+p*80;
-        int category=(int8_t)row[0x35];
+        const uint8_t *row=part.p+64+p*stride;
+        int category=(int8_t)row[category_at];
         if (category<=0) continue;
-        if (row[0x37]==8) {
+        if (row[liquid_at]==8) {
             if (category>5) continue;
             kinds[i]=(uint8_t)(ATLAS_KIND_LIQUID+category);
         } else {
@@ -528,7 +543,7 @@ uint8_t *generate_game_atlas(const AtlasPath *override_path,size_t *size,unsigne
     for (unsigned i=1;i<PARTS;++i) {
         unsigned id=u16(var.p+64+i*16+4);
         if (id>=PARTS) goto done;
-        unsigned item=u16(part.p+64+id*80+6);
+        unsigned item=u16(part.p+64+id*stride+6);
         if (item>=ITEMS) goto done;
         if (id && item) needed[item]=true;
     }
@@ -575,7 +590,7 @@ uint8_t *generate_game_atlas(const AtlasPath *override_path,size_t *size,unsigne
     }
     for (unsigned i=0;i<PARTS;++i) {
         const uint8_t *v=var.p+64+i*16;
-        unsigned id=u16(v+4), mid=u16(v), item=id?u16(part.p+64+id*80+6):0;
+        unsigned id=u16(v+4), mid=u16(v), item=id?u16(part.p+64+id*stride+6):0;
         uint8_t *out=result+base-PARTS*8+i*8;
         /* Pokemon Centers (items 2600-2603) already have their own live-map marker. */
         const bool marked=item>=2600 && item<=2603;

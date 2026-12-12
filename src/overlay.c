@@ -19,17 +19,21 @@
 #include <math.h>
 #include <stdio.h>
 #include "platform.h"
+#include "game_layout.h"
 #ifndef _WIN32
 #include <time.h>
 #endif
 
 enum { MAX_PANES = 64, P_ALPHA = 275, P_LAYOUT = 216, P_NAME = 176, P_NAME_LEN = 272,
-       RECORD = 0x63bd0, OWNER = 0x3561780, GAME = 0x3561710,
+       /* RECORD, OWNER and GAME come from game_layout.c (below). */
        MAP_PANE_UNITS = 494, NATIVE_MASK_UNITS = 486,
        /* Width of the map picture in marker reference units. The minimap path maps
           the view distance to 512 units (offset * 512 / extent * extent / distance),
           and its markers line up; the full map must use the same width. */
        MAP_TEXTURE_UNITS = 512 };
+#define RECORD (G->map_record)
+#define OWNER (G->ui)
+#define GAME (G->game)
 typedef struct Pane {
     uint64_t ptr, name_ptr;
     uint16_t name_len;
@@ -135,7 +139,7 @@ static void attachment_position(void);
 static bool snapshot_visible(void);
 /* Position changes only at the native attachment caller, before propagation. */
 void overlay_attachment(uint64_t subject, uint64_t caller) {
-    if (!subject || caller != state.base + 0xa71370 ||
+    if (!subject || caller != state.base + G->overlay_caller ||
         subject != atomic_load_explicit(&attachment_root, memory_order_acquire)) return;
     while (!enter()) platform_yield();
     if (state.valid && state.ready) attachment_position();
@@ -170,13 +174,13 @@ static void restore(void) {
 static bool world(uint8_t *stage) {
     uint64_t game = ptr(state.base + GAME);
     uint32_t permissions = 0;
-    return game && rd(game + 0x18, stage, 1) && rd(game + 0x8c, &permissions, 4) && permissions != 0;
+    return game && rd(game + G->game_stage, stage, 1) && rd(game + G->game_permissions, &permissions, 4) && permissions != 0;
 }
 static bool context_ready(void) {
     uint8_t stage = 0;
     uint64_t owner = ptr(state.base + OWNER);
     return state.valid && world(&stage) && stage == state.stage && live_layout() == state.layout &&
-           owner && ptr(owner + 0x1200) == state.renderer && ptr(state.renderer + RECORD) == state.texture;
+           owner && ptr(owner + G->ui_renderer) == state.renderer && ptr(state.renderer + RECORD) == state.texture;
 }
 
 static void force_pane(Pane *pane) {
@@ -252,7 +256,7 @@ static bool order_identity(const DrawOrder *order, unsigned index) {
     return (!index || canvas_same(order->marker)) &&
         order->widget && order->reference && order->layout &&
         ptr(order->widget + 0x38) == order->reference &&
-        rd(order->reference, &id, sizeof id) && id == (index ? 3 : 118) &&
+        rd(order->reference, &id, sizeof id) && id == (index ? 3 : G->minimap_widget_type) &&
         widget_layout(order->widget) == order->layout;
 }
 static void order_lifecycle(void) {
@@ -303,7 +307,7 @@ static void order_lifecycle(void) {
                 target.saved != desired) { dispatch = true; applying = true; }
         }
         const MtHost *host = state.host;
-        uint64_t function = state.base + 0xeaf4e0;
+        uint64_t function = state.base + G->overlay_scale;
         leave();
         if (!dispatch || !order_identity(&target, index)) continue;
         MtCall args = {0}; args.x[0] = target.widget; args.x[1] = desired;
@@ -353,8 +357,8 @@ static void terrain_lifecycle(void) {
     uint64_t widget = state.widget, layout = state.layout;
     const MtHost *host = state.host;
     MtCall args = {0}; args.x[0] = widget + 0x30; args.x[1] = 8;
-    uint64_t function = state.base + (want ? 0xa7e320 : 0xa7e660);
-    if (want) { args.x[2] = texture; args.x[3] = state.base + 0x278ee3f; }
+    uint64_t function = state.base + (want ? G->overlay_want : G->overlay_unwant);
+    if (want) { args.x[2] = texture; args.x[3] = state.base + G->str_minimap_texture; }
     leave();
     int result = host->call_guest(function, &args);
     if (enter()) {
@@ -389,7 +393,7 @@ static void attachment_scale(uint32_t phase) {
     if (want) {
         float factor = (float)(percent / 100.0);
         if (snapshot_visible()) {
-            uint64_t ui = ptr(state.base + 0x35618d0);
+            uint64_t ui = ptr(state.base + G->display);
             uint32_t size[2];
             if (!ui || !rd(ui+0x48,size,sizeof size) || size[0] < 640 || size[0] > 16384 ||
                 size[1] < 360 || size[1] > 16384 || original[0] <= 0 || original[1] <= 0) return;
@@ -422,7 +426,7 @@ static TitleMessage title_message(uint64_t owner) {
     if (!v[0] || v[0] > UINT64_MAX - 64 * 0x380 || v[1] > v[2] || v[2] > 64) return p;
     for (uint64_t i = 0; i < v[1]; ++i) {
         uint64_t entry = v[0] + i * 0x380; uint32_t selector;
-        if (!rd(entry + 0x358, &selector, 4)) return p;
+        if (!rd(entry + G->ui_texture_selector, &selector, 4)) return p;
         if (selector != 11) continue;
         p.entry = entry; p.selector = selector;
         if (!rd(entry, p.header, 16) || !rd(entry + 0x18, &p.count, 8) ||
@@ -462,18 +466,18 @@ static void title_lifecycle(void) {
     const MtHost *host = state.host;
     leave();
     MtCall call = {0};
-    int result = host->call_guest(state.base + 0xabb16c, &call);
+    int result = host->call_guest(state.base + G->title_open, &call);
     if (!enter()) return;
     if (!title_identity(widget, layout, owner)) { leave(); return; }
     uint8_t stage = 0;
-    if (result != MT_OK || !rd(ptr(state.base + GAME) + 0x18, &stage, 1)) {
+    if (result != MT_OK || !rd(ptr(state.base + GAME) + G->game_stage, &stage, 1)) {
         ++state.title_errors; state.title_status = 1; leave(); return;
     }
     unsigned wanted = call.x[0] & 1 ? 11 : stage;
     if (!wanted || wanted > 31) { state.title_status = 2; leave(); return; }
     TitleMessage before = title_message(owner);
     uint64_t header[2] = {0, 0};
-    if (!rd(ptr(state.base + 0x3483e98), &header[1], 8)) { state.title_status = 3; leave(); return; }
+    if (!rd(ptr(state.base + G->title_got), &header[1], 8)) { state.title_status = 3; leave(); return; }
     header[1] = (header[1] & ~0xffffull) | 0x50;
     bool matches = before.valid && before.count == 1 && before.argument_type == 0 && before.name_id == wanted &&
         (uint32_t)before.header[0] == 0 && before.header[1] == header[1];
@@ -484,7 +488,7 @@ static void title_lifecycle(void) {
     state.title_bound = false;
     leave();
     call = (MtCall){0}; call.x[0] = owner; call.x[1] = 11;
-    result = host->call_guest(state.base + 0xa80440, &call);
+    result = host->call_guest(state.base + G->title_fill, &call);
     if (!enter()) return;
     if (!title_identity(widget, layout, owner)) { leave(); return; }
     TitleMessage p = title_message(owner);
@@ -514,13 +518,13 @@ static void title_lifecycle(void) {
 
     leave();
     call = (MtCall){0}; call.x[0] = owner; call.x[1] = p.entry;
-    result = host->call_guest(state.base + 0xa80700, &call);
+    result = host->call_guest(state.base + G->title_apply, &call);
     if (!enter()) return;
     if (!title_identity(widget, layout, owner)) { leave(); return; }
     if (result != MT_OK) { ++state.title_errors; state.title_status = 7; leave(); return; }
     leave();
     call = (MtCall){0}; call.x[0] = widget + 0x30; call.x[1] = 11; call.x[2] = 1;
-    result = host->call_guest(state.base + 0xa7b720, &call);
+    result = host->call_guest(state.base + G->pane_visible, &call);
     if (!enter()) return;
     if (title_identity(widget, layout, owner)) {
         if (result != MT_OK) { ++state.title_errors; state.title_status = 8; }
@@ -545,7 +549,7 @@ static unsigned configured_corner(void) {
    Keeping the envelope separate from the map's center handles its asymmetric
    title and bottom border. The viewport is read afresh at attachment time. */
 static bool corner_position(float out[3]) {
-    uint64_t ui = ptr(state.base + 0x35618d0);
+    uint64_t ui = ptr(state.base + G->display);
     uint32_t size[2];
     if (!ui || !rd(ui + 0x48, size, sizeof size) ||
         size[0] < 640 || size[0] > 16384 || size[1] < 360 || size[1] > 16384) return false;
@@ -657,13 +661,13 @@ static void check_availability(void) {
     state.availability_known = false; state.outdoors = false;
     uint8_t stage = 0;
     if (!world(&stage)) { leave(); return; }
-    uint64_t game = ptr(state.base + GAME), players = ptr(state.base + 0x3561928);
-    uint64_t player = players ? ptr(players + 0x30) : 0;
+    uint64_t game = ptr(state.base + GAME), players = ptr(state.base + G->players);
+    uint64_t player = players ? ptr(players + G->players_local) : 0;
     uint64_t vt = player ? ptr(player) : 0;
-    if (!game || !ptr(game + 0x98) || !vt || ptr(vt + 0x238) != state.base + 0x2df72c) { leave(); return; }
+    if (!game || !ptr(game + G->game_object) || !vt || ptr(vt + G->game_object_slot) != state.base + G->game_object_fn) { leave(); return; }
     MtCall args = {0}; args.x[0] = player;
 
-    const MtHost *host = state.host; uint64_t function = state.base + 0x2df72c;
+    const MtHost *host = state.host; uint64_t function = state.base + G->game_object_fn;
     leave();
     int result = host->call_guest(function, &args);
     if (!enter()) return;
@@ -678,17 +682,17 @@ static void startup_capture(void) {
         state.valid || state.frame - state.startup_last < 30) { leave(); return; }
     state.startup_last = state.frame;
     uint64_t manager = ptr(state.base + OWNER), vector[2], instances[2];
-    if (!manager || !rd(manager + 0x18, vector, sizeof vector) || vector[1] <= 118 || vector[1] > 4096) { leave(); return; }
-    uint64_t group = ptr(vector[0] + 118 * 8), list = group ? ptr(group) : 0;
+    if (!manager || !rd(manager + 0x18, vector, sizeof vector) || vector[1] <= G->minimap_widget_type || vector[1] > 4096) { leave(); return; }
+    uint64_t group = ptr(vector[0] + G->minimap_widget_type * 8), list = group ? ptr(group) : 0;
     uint16_t count = 0;
     if (!group || !rd(group + 8, &count, 2) || !count || !list ||
         !rd(list, instances, sizeof instances) || !instances[1] || instances[1] > 64 || count > instances[1]) { leave(); return; }
     uint64_t widget = ptr(instances[0]), ref = widget ? ptr(widget + 0x38) : 0;
     uint16_t id = 0; uint32_t phase = 0;
-    if (!ref || !rd(ref, &id, 2) || id != 118 || !rd(widget + 0xa4, &phase, 4) || phase != 0) { leave(); return; }
+    if (!ref || !rd(ref, &id, 2) || id != G->minimap_widget_type || !rd(widget + 0xa4, &phase, 4) || phase != 0) { leave(); return; }
     uint64_t plc = ptr(ref + 0x10), inner = plc ? ptr(plc + 0x28) : 0;
     uint64_t layout = inner ? ptr(inner + 0x10) : 0;
-    uint64_t renderer = ptr(manager + 0x1200), texture = renderer ? ptr(renderer + RECORD) : 0;
+    uint64_t renderer = ptr(manager + G->ui_renderer), texture = renderer ? ptr(renderer + RECORD) : 0;
     if (!layout || !texture || !ptr(renderer + RECORD + 8)) { leave(); return; }
     leave();
     overlay_bind(widget, layout, texture, renderer + RECORD);
@@ -712,7 +716,7 @@ static MapTextureView snapshot_view(void) {
    performs the material update; no host pointer is passed to guest code. */
 void overlay_zoom_uv(uint64_t subject, uint64_t pane, uint64_t vertex,
                      uint64_t values, uint64_t caller, uint64_t stack) {
-    static const uint64_t returns[4] = {0xf63bd4,0xf63bf0,0xf63c0c,0xf63c28};
+    const uint32_t *returns = G->map_returns;
     if (pane != 8 || vertex > 3 || caller != state.base + returns[vertex] ||
         !stack || values < stack || values - stack > 0xf8 || (values & 7)) return;
     while (!enter()) platform_yield();
@@ -724,10 +728,10 @@ void overlay_zoom_uv(uint64_t subject, uint64_t pane, uint64_t vertex,
             /* Same player lookup as the minimap path below; the guest call runs outside the guard. */
             state.centre_pending = false;
             const uint64_t widget = state.widget;
-            uint64_t players=ptr(state.base+0x3561928), player=players?ptr(players+0x30):0;
+            uint64_t players=ptr(state.base+G->players), player=players?ptr(players+G->players_local):0;
             uint64_t vt=player?ptr(player):0, getter=vt?ptr(vt+0x10):0;
             const MtHost *host = state.host;
-            bool found = player && getter == state.base+0x2e4084;
+            bool found = player && getter == state.base+G->player_getter;
             leave();
             float position[3];
             if (found) {
@@ -765,11 +769,11 @@ void overlay_zoom_uv(uint64_t subject, uint64_t pane, uint64_t vertex,
     if (vertex == 0) {
         state.zoom_valid = false; state.zoom_center_valid = false;
         uint64_t widget=state.widget, layout=state.layout;
-        uint64_t players=ptr(state.base+0x3561928), player=players?ptr(players+0x30):0;
+        uint64_t players=ptr(state.base+G->players), player=players?ptr(players+G->players_local):0;
         uint64_t vt=player?ptr(player):0, getter=vt?ptr(vt+0x10):0;
         const MtHost *host=state.host;
         float origin[2],extent[2],texture[2];
-        bool valid = getter == state.base+0x2e4084 &&
+        bool valid = getter == state.base+G->player_getter &&
             rd(widget+0xa8,origin,8) && rd(widget+0xb8,extent,8) && rd(widget+0xb0,texture,8);
         for (unsigned i=0;i<2 && valid;++i)
             valid=isfinite(origin[i]) && isfinite(extent[i]) && extent[i]>1 && extent[i]<10000000 &&
@@ -1033,7 +1037,7 @@ static void full_map_marker(Request *request, const float reference_scale[2]);
 static void request_scale_metadata(Request *request, uint64_t description, uint64_t owner, bool is_mask) {
     uint32_t phase = 0, width = 0, height = 0;
     float center_world[3];
-    uint64_t display = ptr(state.base + 0x35618d0);
+    uint64_t display = ptr(state.base + G->display);
     if (!state.active || !state.scale_owned || !context_ready() ||
         !rd(state.widget + 0xa4, &phase, 4) || phase != 0 ||
         !display || !rd(display + 0x48, &width, 4) || !rd(display + 0x4c, &height, 4) ||
@@ -1089,7 +1093,7 @@ static void full_map_marker(Request *request, const float reference_scale[2]) {
 }
 
 void overlay_enqueue(uint64_t owner, uint64_t description, uint64_t destination, uint64_t caller, const float *anchor) {
-    bool map_call = caller >= state.base + 0xf63580 && caller < state.base + 0xf67014;
+    bool map_call = caller >= state.base + G->map_call_begin && caller < state.base + G->map_call_end;
     if (!enter()) {
         if (injecting && map_call) canvas_request_unknown();
         return;
@@ -1108,10 +1112,10 @@ void overlay_enqueue(uint64_t owner, uint64_t description, uint64_t destination,
             uint64_t ref = ptr(owner + 0x38), plc = ref ? ptr(ref + 0x10) : 0;
             uint64_t object = plc ? ptr(plc + 0x28) : 0;
             state.queue_layout = object ? ptr(object + 0x10) : 0;
-            request.is_mask = caller == state.base+0xf63f20;
-            request.is_cone = caller == state.base+0xf6455c;
+            request.is_mask = caller == state.base+G->map_mask_caller;
+            request.is_cone = caller == state.base+G->map_cone_caller;
             request_scale_metadata(&request, description, owner, request.is_mask);
-            if ((request.zoom || request.full_map) && (request.is_cone || caller==state.base+0xf663e8)) {
+            if ((request.zoom || request.full_map) && (request.is_cone || caller==state.base+G->map_full_caller)) {
                 request.has_anchor=anchor && isfinite(anchor[0]) && isfinite(anchor[1]) &&
                     fabsf(anchor[0])<10000000 && fabsf(anchor[1])<10000000;
                 if (request.has_anchor) memcpy(request.anchor,anchor,sizeof request.anchor);
@@ -1210,7 +1214,7 @@ void overlay_update(uint64_t widget) {
     prepare_composition();
     canvas_request(false, false);
     const MtHost *host = state.host;
-    uint64_t function = state.base + 0xf63580;
+    uint64_t function = state.base + G->map_call_begin;
     leave();
     /* A guest call can invoke our composition hook. Do not hold the state lock
        across it, and distinguish that re-entry from a native menu assembly. */
@@ -1291,11 +1295,11 @@ void overlay_pokemon_expand(MtHookCtx *ctx) {
     if (stack && stack<=UINT64_MAX-0x20 &&
         rd(stack+0x18,&widget,8) && widget==state.widget && context_ready() &&
         rd(widget+0xa4,&phase,4) && phase==0 &&
-        manager && manager==ptr(state.base+0x3561928) &&
-        rd(manager+0x2c4,&count,4) && rd(manager+0x2c0,&capacity,4) &&
+        manager && manager==ptr(state.base+G->players) &&
+        rd(manager+G->players_count,&count,4) && rd(manager+G->players_capacity,&capacity,4) &&
         count>0 && capacity>=count && capacity<=4096 && index<(uint64_t)count &&
         species>0 && species<=1023 && rd(stack+0xc,&handle,2)) {
-        uint64_t vector=ptr(manager+0x2b8);
+        uint64_t vector=ptr(manager+G->players_vector);
         if (vector && vector<=UINT64_MAX-index*2 &&
             rd(vector+index*2,&live_handle,2) && handle==live_handle) {
             bool changed=false;

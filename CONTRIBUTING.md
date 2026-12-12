@@ -32,6 +32,13 @@ Run `python build.py` to compile both platforms and create one `.pkmod`
 in `dist/<version>/`. Native tests run for the matching host; cross-compiled
 libraries still require native and gameplay testing on their own OS.
 
+While `RECOMPIA_HOOK_PLAN_WORKAROUND` in `build.py` is on, the packaged
+`mod.toml` carries the 3.0.0 hook entries under `hooks."2.0.1"` too, because
+Recompia's launcher plans mod hooks for 2.0.1 on every game. Such a package
+needs game 3.0.0, so its file name ends in `-pokopia-3.0.0` and its description
+starts with a note saying so. The `mod.toml` in the repository keeps the real
+2.0.1 entries.
+
 For CI, `python build.py --target <target>` only compiles/tests that target and
 writes its binary plus validation report under `build/<target>/`. It does not
 produce a separate package. After collecting both target directories,

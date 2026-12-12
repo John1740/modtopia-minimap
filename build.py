@@ -1,18 +1,25 @@
 """Build Minimap binaries and one multi-platform .pkmod; no game files required."""
-from pathlib import Path
 import argparse
 import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import struct
 import subprocess
 import sys
 import tomllib
 import zipfile
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+# Recompia's launcher (0.25.3, modtopia_ffi.rs GAME_VERSION) plans mod hooks for game 2.0.1 even on a 3.0.0 dump, so its Set up
+# only reads hooks."2.0.1". While on, the package's hooks."2.0.1" carry the 3.0.0 entries (mod.toml in the repo keeps the real ones).
+# The runtime checks hooks."3.0.0" on a 3.0.0 game, so the package keeps working once Recompia plans for 3.0.0; on a 2.0.1 game the
+# mod stops with a hook mismatch, so 2.0.1 players stay on 0.4.2. Turn off once Recompia plans hooks for the game's real version.
+RECOMPIA_HOOK_PLAN_WORKAROUND = True
+WORKAROUND_GAME_NOTE = "Needs Pokopia 3.0.0; on 2.0.1 use Minimap 0.4.2. "   # starts the packaged description while the workaround is on
 TARGETS = {
     "windows-x64": ("x86_64-windows-gnu", "mod.dll"),
     "linux-x64": ("x86_64-linux-gnu.2.31", "mod.so"),
@@ -74,9 +81,12 @@ def metadata():
     assert mod["id"] == "minimap" and mod["name"] == "Minimap" and mod["authors"] == ["John"]
     assert mod["platforms"] == list(TARGETS)
     assert len(mod["hooks"]["2.0.1"]) == 112 and mod["loader"] == ">=0.6.2 <1.0.0"
+    # Every game version names the same hook points; game_layout.c holds one table per version.
+    assert mod["game"] == ["2.0.1", "3.0.0"] and sorted(mod["hooks"]) == mod["game"]
+    assert [(h["name"], h["kind"]) for h in mod["hooks"]["3.0.0"]] == [(h["name"], h["kind"]) for h in mod["hooks"]["2.0.1"]]
     settings = {s["key"]: s for s in mod["settings"]}
     assert settings["map_scale"]["default"] == 60 and settings["map_corner"]["default"] == "Top right"
-    assert settings["map_view_distance"]["default"] == 10000 and settings["map_view_distance"]["min"] == 8400 and settings["map_view_distance"]["max"] == 25200
+    assert settings["map_view_distance"]["default"] == 12000 and settings["map_view_distance"]["min"] == 8400 and settings["map_view_distance"]["max"] == 25200
     assert settings["pokemon_markers"]["default"] is False
     assert settings["extended_log"]["default"] is False
     assert settings["minimap_terrain"]["default"] == "Block-by-block"
@@ -87,6 +97,30 @@ def metadata():
     for entry in provenance["files"]:
         assert sha256((ROOT / "vendor/modtopia" / entry["file"]).read_bytes()) == entry["sha256"]
     return source, mod
+
+
+def packaged_manifest(source):
+    """The mod.toml that goes into the package: the source, or with RECOMPIA_HOOK_PLAN_WORKAROUND its 2.0.1 hook entries replaced
+    by the 3.0.0 ones and WORKAROUND_GAME_NOTE in front of its description (the launcher still lists the mod for 2.0.1).
+    Everything else stays byte for byte."""
+    if not RECOMPIA_HOOK_PLAN_WORKAROUND:
+        return source
+    text = source.decode("utf-8")
+    first, first_300 = text.index('[[hooks."2.0.1"]]'), text.index('[[hooks."3.0.0"]]')
+    tail = re.search(r"\n(?:#[^\n]*\n)+\s*$", text[first:first_300])   # the comment that introduces the 3.0.0 entries
+    end_201 = first + (tail.start() + 1 if tail else first_300 - first)
+    note = ('# Recompia workaround: its launcher plans mod hooks for game 2.0.1 even on a 3.0.0 game, so the hooks."2.0.1"\n'
+            '# entries below are the 3.0.0 ones (build.py RECOMPIA_HOOK_PLAN_WORKAROUND). This package needs game 3.0.0;\n'
+            "# on 2.0.1 use Minimap 0.4.2.\n\n")
+    copied = re.sub(r'\[\[hooks\."3\.0\.0"\]\]', '[[hooks."2.0.1"]]', text[first_300:])
+    head = text[:first].replace('\ndescription = "', '\ndescription = "' + WORKAROUND_GAME_NOTE, 1)
+    packaged = (head + note + copied.rstrip() + "\n\n" + text[end_201:]).encode("utf-8")
+    before, after = tomllib.loads(text), tomllib.loads(packaged.decode("utf-8"))
+    assert after["description"] == WORKAROUND_GAME_NOTE + before["description"]
+    assert {k: v for k, v in before.items() if k not in ("hooks", "description")} == \
+           {k: v for k, v in after.items() if k not in ("hooks", "description")}
+    assert after["hooks"]["2.0.1"] == after["hooks"]["3.0.0"] == before["hooks"]["3.0.0"]
+    return packaged
 
 
 def build_target(zig, target, directory, mod, inputs, skip_tests):
@@ -111,25 +145,25 @@ def build_target(zig, target, directory, mod, inputs, skip_tests):
         run(zig, "cc", *flags, ROOT / "tests/test_host.c", *test_libs, "-o", test)
         for mode in ((), ("newer-host",), ("recompia-build-id",), ("wrong-build",),
                      ("wrong-padding",), ("truncated-build",), ("old-api",), ("old-api-version",),
-                     ("missing-api",), ("missing-build",), ("wrong-game",), ("missing-hook",), ("missing-late-hook",),
+                     ("missing-api",), ("missing-build",), ("mixed-version",), ("wrong-game",), ("missing-hook",), ("missing-late-hook",),
                      ("pokemon-test",), ("no-notify",), ("lifecycle-replace",),
                      ("lifecycle-loss",), ("lifecycle-partial",), ("lifecycle-decline",),
 ):
             run(test, binary, out, *mode)
         cache_test = out / ("test_native_cache.exe" if sys.platform == "win32" else "test_native_cache")
-        run(zig, "cc", *flags, ROOT / "tests/test_native_cache.c", "-o", cache_test)
+        run(zig, "cc", *flags, ROOT / "tests/test_native_cache.c", ROOT / "src/game_layout.c", "-o", cache_test)
         run(cache_test)
         levels_test = out / ("levels_test.exe" if sys.platform == "win32" else "levels_test")
-        run(zig, "cc", *flags, ROOT / "tests/levels_test.c", ROOT / "src/levels.c", ROOT / "src/support.c", "-o", levels_test)
+        run(zig, "cc", *flags, ROOT / "tests/levels_test.c", ROOT / "src/levels.c", ROOT / "src/game_layout.c", ROOT / "src/support.c", "-o", levels_test)
         run(levels_test)
         combined_test = out / ("combined_test.exe" if sys.platform == "win32" else "combined_test")
-        run(zig, "cc", *flags, ROOT / "tests/combined_test.c", *libraries, "-o", combined_test)
+        run(zig, "cc", *flags, ROOT / "tests/combined_test.c", ROOT / "src/game_layout.c", *libraries, "-o", combined_test)
         run(combined_test)
         wait_test = out / ("wait_test.exe" if sys.platform == "win32" else "wait_test")
-        run(zig, "cc", *flags, ROOT / "tests/wait_test.c", *libraries, "-o", wait_test)
+        run(zig, "cc", *flags, ROOT / "tests/wait_test.c", ROOT / "src/game_layout.c", *libraries, "-o", wait_test)
         run(wait_test)
         lifetime_perf_test = out / ("lifetime_perf_test.exe" if sys.platform == "win32" else "lifetime_perf_test")
-        run(zig, "cc", *flags, ROOT / "tests/lifetime_perf_test.c", *libraries, "-o", lifetime_perf_test)
+        run(zig, "cc", *flags, ROOT / "tests/lifetime_perf_test.c", ROOT / "src/game_layout.c", *libraries, "-o", lifetime_perf_test)
         run(lifetime_perf_test)
         support_test = out / ("support_test.exe" if sys.platform == "win32" else "support_test")
         run(zig, "cc", *flags, ROOT / "tests/support_test.c", ROOT / "src/support.c", "-o", support_test)
@@ -151,7 +185,7 @@ def build_target(zig, target, directory, mod, inputs, skip_tests):
 
 
 def package(directory, output, source, mod, inputs, require_native_tests=False):
-    files = {"mod.toml": source, "LICENSE": (ROOT / "LICENSE").read_bytes(),
+    files = {"mod.toml": packaged_manifest(source), "LICENSE": (ROOT / "LICENSE").read_bytes(),
              "README.md": (ROOT / "README.md").read_bytes(),
              "licenses/Modtopia-LICENSE": (ROOT / "vendor/modtopia/LICENSE").read_bytes(),
              "licenses/bcdec-LICENSE": (ROOT / "licenses/bcdec-LICENSE.txt").read_bytes()}
@@ -170,7 +204,8 @@ def package(directory, output, source, mod, inputs, require_native_tests=False):
     if require_native_tests:
         assert all(r["synthetic_runtime_tests"] for r in reports.values()), "Every target must pass native tests for CI publication"
     output.mkdir(parents=True, exist_ok=True)
-    path = output / f'minimap-{mod["version"]}.pkmod'
+    # while the package needs game 3.0.0, its file name says so (the launcher still lists it for 2.0.1)
+    path = output / f'minimap-{mod["version"]}{"-pokopia-3.0.0" if RECOMPIA_HOOK_PLAN_WORKAROUND else ""}.pkmod'
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for name, data in sorted(files.items()):
             info = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
@@ -184,7 +219,7 @@ def package(directory, output, source, mod, inputs, require_native_tests=False):
             assert sha256(archive.read(f"bin/{target}/{name}")) == reports[target]["binary_sha256"]
     digest = sha256(path.read_bytes())
     report = {"version": mod["version"], "package": path.name, "sha256": digest,
-              "platforms": list(TARGETS), "hooks": len(mod["hooks"]["2.0.1"]), "sdk_api": "0.6", "loader_requirement": mod["loader"],
+              "platforms": list(TARGETS), "hooks": len(mod["hooks"]["2.0.1"]), "recompia_hook_plan_workaround": RECOMPIA_HOOK_PLAN_WORKAROUND, "sdk_api": "0.6", "loader_requirement": mod["loader"],
               "build_inputs": inputs, "binaries": {target: {k: r[k] for k in
                   ("binary_sha256", "synthetic_runtime_tests", "gameplay_tested", "toolchain")}
                   for target, r in reports.items()}, "package_files": sorted(files)}

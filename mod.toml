@@ -1,11 +1,11 @@
 id = "minimap"
 name = "Minimap"
-version = "0.4.2"
+version = "0.4.3"
 authors = ["John"]
 description = "Outdoor minimap and full map with an optional block-by-block terrain view drawn from the game's own data. Adjustable size, viewing distance and corner placement. No network access."
 license = "MIT"
 loader = ">=0.6.2 <1.0.0"
-game = ["2.0.1"]
+game = ["2.0.1", "3.0.0"]
 platforms = ["windows-x64", "linux-x64"]
 affects = "visual"
 
@@ -39,7 +39,7 @@ type = "number"
 min = 8400
 max = 25200
 step = 100
-default = 10000
+default = 12000
 label = "Minimap viewing distance"
 description = "Smaller values zoom in. The viewing distance stays consistent across regions."
 
@@ -801,3 +801,678 @@ name = "guide_prompt_builder"
 target = "main+0xe75b6c"
 word = 0xd503237f
 kind = "take_over"
+
+# Pokopia 3.0.0 (main build 24b7f279): the same hook points, found by matching the 2.0.1 code.
+# The comment on each line names its 2.0.1 address and how it was matched.
+
+[[hooks."3.0.0"]]
+name = "minimap_widget"
+target = "main+0x1076a60"
+word = 0xd503237f
+kind = "observe"   # 2.0.1 main+0xf63760: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "minimap_texture_request"
+target = "main+0x1076aec"
+word = 0x39008509
+kind = "observe"   # 2.0.1 main+0xf637ec: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "minimap_render_entry"
+target = "main+0x1166de0"
+word = 0xd503237f
+kind = "observe"   # 2.0.1 main+0x1047940: site window, same word
+
+[[hooks."3.0.0"]]
+name = "minimap_update"
+target = "main+0x10766c8"
+word = 0xd503237f
+kind = "observe"   # 2.0.1 main+0xf633c8: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "minimap_compose"
+target = "main+0x1076958"
+word = 0x90012c28
+kind = "observe"   # 2.0.1 main+0xf63658: site window; adrp, same layout
+
+[[hooks."3.0.0"]]
+name = "map_alpha_0"
+target = "main+0x20b89e4"
+word = 0x320c012a
+kind = "observe"   # 2.0.1 main+0x1f72744: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "map_alpha_1"
+target = "main+0x20b8be0"
+word = 0x320c012a
+kind = "observe"   # 2.0.1 main+0x1f72940: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "map_alpha_2"
+target = "main+0x20b8c90"
+word = 0xb9410668
+kind = "observe"   # 2.0.1 main+0x1f729f0: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "map_alpha_3"
+target = "main+0x20b8e90"
+word = 0xb9410668
+kind = "observe"   # 2.0.1 main+0x1f72bf0: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "map_enqueue"
+target = "main+0xba5198"
+word = 0xf940690a
+kind = "observe"   # 2.0.1 main+0xabded8: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "map_consume"
+target = "main+0x115b8e8"
+word = 0x97f97976
+kind = "observe"   # 2.0.1 main+0x103c3e8: site window; bl target = matched callee 0xfb9ec0
+
+[[hooks."3.0.0"]]
+name = "map_native_update"
+target = "main+0x20b87e0"
+word = 0xb9414408
+kind = "observe"   # 2.0.1 main+0x1f72540: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "pane_draw_00"
+target = "main+0x20a0f0c"
+word = 0xb9010409
+kind = "observe"   # 2.0.1 main+0x1f5ac6c: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "pane_draw_01"
+target = "main+0x20a150c"
+word = 0xb9010409
+kind = "observe"   # 2.0.1 main+0x1f5b26c: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "pane_draw_02"
+target = "main+0x20a9334"
+word = 0xb9010409
+kind = "observe"   # 2.0.1 main+0x1f63094: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "pane_draw_03"
+target = "main+0x20aa548"
+word = 0xb9010408
+kind = "observe"   # 2.0.1 main+0x1f642a8: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "pane_draw_04"
+target = "main+0x20b02c8"
+word = 0xb9010408
+kind = "observe"   # 2.0.1 main+0x1f6a028: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "pane_draw_05"
+target = "main+0x20b0b64"
+word = 0xb9010408
+kind = "observe"   # 2.0.1 main+0x1f6a8c4: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "pane_draw_06"
+target = "main+0x20bc408"
+word = 0xb9010408
+kind = "observe"   # 2.0.1 main+0x1f76168: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "pane_draw_07"
+target = "main+0x20bc854"
+word = 0xb9010408
+kind = "observe"   # 2.0.1 main+0x1f765b4: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "pane_draw_08"
+target = "main+0x20be2d0"
+word = 0xb90106a8
+kind = "observe"   # 2.0.1 main+0x1f78030: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "pane_draw_09"
+target = "main+0x20be3c4"
+word = 0xb9010408
+kind = "observe"   # 2.0.1 main+0x1f78124: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "pane_draw_10"
+target = "main+0x20c0ccc"
+word = 0xb9010409
+kind = "observe"   # 2.0.1 main+0x1f7aa2c: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "pane_draw_11"
+target = "main+0x20c60e8"
+word = 0xb9010409
+kind = "observe"   # 2.0.1 main+0x1f7fe48: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "map_zoom_uv"
+target = "main+0xb61c60"
+word = 0xd503237f
+kind = "observe"   # 2.0.1 main+0xa7ece0: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "pokemon_expand"
+target = "main+0x1078c4c"
+word = 0x910033e0
+kind = "take_over"   # 2.0.1 main+0xf6594c: site window, same word
+
+[[hooks."3.0.0"]]
+name = "diag_icon_resource"
+target = "main+0x1079ab8"
+word = 0xf90003e0
+kind = "observe"   # 2.0.1 main+0xf667b8: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "diag_ui_texture"
+target = "main+0x20abb58"
+word = 0x79406f08
+kind = "observe"   # 2.0.1 main+0x1f658b8: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "diag_marker_entry"
+target = "main+0x107986c"
+word = 0xd503237f
+kind = "observe"   # 2.0.1 main+0xf6656c: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "diag_texture_lookup"
+target = "main+0x20abb18"
+word = 0x72001c1f
+kind = "observe"   # 2.0.1 main+0x1f65878: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "diag_cache_bind"
+target = "main+0xfba01c"
+word = 0xf9405e80
+kind = "observe"   # 2.0.1 main+0xebeb3c: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "diag_cache_reset"
+target = "main+0xfb9c78"
+word = 0xf9165a7f
+kind = "observe"   # 2.0.1 main+0xebe798: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "diag_cache_reset_direct"
+target = "main+0xfba3fc"
+word = 0xf916581f
+kind = "observe"   # 2.0.1 main+0xebef1c: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "diag_binding_emit"
+target = "main+0x20ae124"
+word = 0xf94202a8
+kind = "observe"   # 2.0.1 main+0x1f67e84: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "diag_binding_read"
+target = "main+0x20abdc8"
+word = 0xf90027e8
+kind = "observe"   # 2.0.1 main+0x1f65b28: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "diag_command_copy_virtual"
+target = "main+0x20ab494"
+word = 0xa9452009
+kind = "observe"   # 2.0.1 main+0x1f651f4: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "diag_command_copy_raw"
+target = "main+0x20ab510"
+word = 0xa940356c
+kind = "observe"   # 2.0.1 main+0x1f65270: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "diag_geometry_emit"
+target = "main+0x20aab74"
+word = 0xf9420268
+kind = "observe"   # 2.0.1 main+0x1f648d4: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "guard_draw"
+target = "main+0x20abad4"
+word = 0x71001d1f
+kind = "take_over"   # 2.0.1 main+0x1f65834: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "canvas_constructed"
+target = "main+0x1150e58"
+word = 0xb502af56
+kind = "observe"   # 2.0.1 main+0x1031d18: function signature; cbnz, identical listing
+
+[[hooks."3.0.0"]]
+name = "canvas_registry"
+target = "main+0xfa6024"
+word = 0xaa1303e0
+kind = "observe"   # 2.0.1 main+0xeaf4a4: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "canvas_close_entry"
+target = "main+0xfa5a20"
+word = 0xd503237f
+kind = "observe"   # 2.0.1 main+0xeaeea0: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "canvas_unlink_begin"
+target = "main+0xfa5b24"
+word = 0x9463997f
+kind = "observe"   # 2.0.1 main+0xeaefa4: site window; bl to identical helper
+
+[[hooks."3.0.0"]]
+name = "canvas_unlink_end"
+target = "main+0xfa5b28"
+word = 0xaa1403e0
+kind = "observe"   # 2.0.1 main+0xeaefa8: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "canvas_close_end"
+target = "main+0xfa5b3c"
+word = 0xa9424ff4
+kind = "observe"   # 2.0.1 main+0xeaefbc: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "canvas_remove_dispatch"
+target = "main+0x115921c"
+word = 0xd63f0100
+kind = "observe"   # 2.0.1 main+0x1039d5c: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "canvas_delete_tail"
+target = "main+0xfb9c14"
+word = 0x140ab761
+kind = "observe"   # 2.0.1 main+0xebe734: site window; b target = matched 0x1267998
+
+[[hooks."3.0.0"]]
+name = "canvas_native_phase"
+target = "main+0xcf0728"
+word = 0xf94002e0
+kind = "observe"   # 2.0.1 main+0xbfc1a8: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "canvas_close_request"
+target = "main+0xf691c0"
+word = 0xb9409008
+kind = "observe"   # 2.0.1 main+0xe74780: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "ord_widget_9f"
+target = "main+0x11009e0"
+word = 0xd503237f
+kind = "observe"   # 2.0.1 main+0xfe7960: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "ord_widget_9d"
+target = "main+0x1101a88"
+word = 0xd503237f
+kind = "observe"   # 2.0.1 main+0xfe8a08: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "ord_widget_c6"
+target = "main+0x109fc20"
+word = 0xd503237f
+kind = "observe"   # 2.0.1 main+0xf894c0: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "ord_worker_start"
+target = "main+0xcf0790"
+word = 0x97d18515
+kind = "observe"   # 2.0.1 main+0xbfc210: function signature; bl, identical listing
+
+[[hooks."3.0.0"]]
+name = "ord_worker_join"
+target = "main+0xcf07f4"
+word = 0xaa1303e0
+kind = "observe"   # 2.0.1 main+0xbfc274: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "ord_direct_reset_after"
+target = "main+0xfba400"
+word = 0xd65f03c0
+kind = "observe"   # 2.0.1 main+0xebef20: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "ord_close_reset_after"
+target = "main+0xfb9c7c"
+word = 0xf9400bf3
+kind = "observe"   # 2.0.1 main+0xebe79c: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "nc_allocate"
+target = "main+0x1267d68"
+word = 0x8b214c08
+kind = "take_over"   # 2.0.1 main+0x1121ee8: site window + mapping Misc::GuestAlloc
+
+[[hooks."3.0.0"]]
+name = "nc_header"
+target = "main+0xfb93f4"
+word = 0xa9007e60
+kind = "take_over"   # 2.0.1 main+0xebdf14: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "nc_constructed"
+target = "main+0xfb8f5c"
+word = 0x52872b08
+kind = "observe"   # 2.0.1 main+0xebda7c: site window + mapping Ui::BigUiClass3Ctor
+
+[[hooks."3.0.0"]]
+name = "nc_consume_entry"
+target = "main+0xfb9ec0"
+word = 0xd503237f
+kind = "take_over"   # 2.0.1 main+0xebe9e0: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "cl_consume_return"
+target = "main+0x115b8ec"
+word = 0x9101c2f7
+kind = "observe"   # 2.0.1 main+0x103c3ec: site window, same word
+
+[[hooks."3.0.0"]]
+name = "cl_slot_store"
+target = "main+0xfba004"
+word = 0xf9565a88
+kind = "observe"   # 2.0.1 main+0xebeb24: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "cl_helper"
+target = "main+0xb53118"
+word = 0x51000429
+kind = "observe"   # 2.0.1 main+0xa70ad8: site window, same word
+
+[[hooks."3.0.0"]]
+name = "cl_helper_return"
+target = "main+0xb53198"
+word = 0xf94013f3
+kind = "observe"   # 2.0.1 main+0xa70b58: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "cl_delete_return"
+target = "main+0x1159220"
+word = 0xa941a289
+kind = "observe"   # 2.0.1 main+0x1039d60: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "cl_view_create"
+target = "main+0x20ecc98"
+word = 0xaa1603e0
+kind = "observe"   # 2.0.1 main+0x1fa69f8: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "cl_view_publish"
+target = "main+0xddd490"
+word = 0x79008128
+kind = "observe"   # 2.0.1 main+0xce8f10: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "cl_view_retire"
+target = "main+0xddd1dc"
+word = 0x94633b59
+kind = "observe"   # 2.0.1 main+0xce8c5c: site window; bl target = matched callee 0x26abf40
+
+[[hooks."3.0.0"]]
+name = "cl_view_destroy"
+target = "main+0x20ece7c"
+word = 0xd503237f
+kind = "observe"   # 2.0.1 main+0x1fa6bdc: site window, same word
+
+[[hooks."3.0.0"]]
+name = "cl_view_finalize_enter"
+target = "main+0x20ecd28"
+word = 0xd503237f
+kind = "observe"   # 2.0.1 main+0x1fa6a88: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "cl_view_finalize_return"
+target = "main+0x20ecd48"
+word = 0xf9402660
+kind = "observe"   # 2.0.1 main+0x1fa6aa8: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "cl_copy_enter"
+target = "main+0x20ab420"
+word = 0xd503237f
+kind = "observe"   # 2.0.1 main+0x1f65180: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "cl_copy_done"
+target = "main+0x20ab58c"
+word = 0xa9444ff4
+kind = "observe"   # 2.0.1 main+0x1f652ec: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "cl_source_clear"
+target = "main+0x20aa9e8"
+word = 0xa94d4ff4
+kind = "observe"   # 2.0.1 main+0x1f64748: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "cl_read_pre"
+target = "main+0x209cc9c"
+word = 0xf9400848
+kind = "observe"   # 2.0.1 main+0x1f569fc: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "cl_read_after"
+target = "main+0x209cca0"
+word = 0xeb00011f
+kind = "observe"   # 2.0.1 main+0x1f56a00: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "cl_view_load_pre"
+target = "main+0x209cce8"
+word = 0xf9400448
+kind = "observe"   # 2.0.1 main+0x1f56a48: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "cl_view_load_after"
+target = "main+0x209ccec"
+word = 0xf9401d08
+kind = "observe"   # 2.0.1 main+0x1f56a4c: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "cl_desc_after"
+target = "main+0x209ccf0"
+word = 0x52800020
+kind = "observe"   # 2.0.1 main+0x1f56a50: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "cl_cpu_enter"
+target = "main+0x20ab840"
+word = 0xd503237f
+kind = "observe"   # 2.0.1 main+0x1f655a0: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "cl_cpu_done"
+target = "main+0x20ac488"
+word = 0x6d4b23e9
+kind = "observe"   # 2.0.1 main+0x1f661e8: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "cl_writer"
+target = "main+0x20e1464"
+word = 0xa9414ff4
+kind = "observe"   # 2.0.1 main+0x1f9b1c4: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "cl_writer_end"
+target = "main+0x20e13d8"
+word = 0xf941d668
+kind = "observe"   # 2.0.1 main+0x1f9b138: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "cl_detach_pre"
+target = "main+0x20e1dac"
+word = 0x394eb408
+kind = "observe"   # 2.0.1 main+0x1f9bb0c: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "cl_detach_after"
+target = "main+0x20e1e48"
+word = 0xf940f278
+kind = "observe"   # 2.0.1 main+0x1f9bba8: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "cl_reader"
+target = "main+0x20e1564"
+word = 0xaa1403e0
+kind = "observe"   # 2.0.1 main+0x1f9b2c4: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "cl_reader_end"
+target = "main+0x20e15a4"
+word = 0xf901e67f
+kind = "observe"   # 2.0.1 main+0x1f9b304: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "cl_node_draw"
+target = "main+0x20fbdc4"
+word = 0x97febe9f
+kind = "observe"   # 2.0.1 main+0x1fb5b24: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "cl_node_done"
+target = "main+0x20fbdc8"
+word = 0xf9400748
+kind = "observe"   # 2.0.1 main+0x1fb5b28: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "cl_batch_begin"
+target = "main+0x2367834"
+word = 0x6b0b037f
+kind = "observe"   # 2.0.1 main+0x22216b4: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "cl_submit"
+target = "main+0x20aa5a8"
+word = 0xd63f0100
+kind = "observe"   # 2.0.1 main+0x1f64308: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "cl_submit_done"
+target = "main+0x20aa5ac"
+word = 0x72001c1f
+kind = "observe"   # 2.0.1 main+0x1f6430c: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "cl_transfer"
+target = "main+0x2367a9c"
+word = 0x540000c9
+kind = "observe"   # 2.0.1 main+0x222191c: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "cl_batch_end"
+target = "main+0x2367990"
+word = 0x910003bf
+kind = "observe"   # 2.0.1 main+0x2221810: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "cl_link"
+target = "main+0x20e32b4"
+word = 0x79419668
+kind = "observe"   # 2.0.1 main+0x1f9d014: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "pokemon_layer_compare"
+target = "main+0x1164bc8"
+word = 0x6b20011f
+kind = "take_over"   # 2.0.1 main+0x1045828: site window, same word
+
+[[hooks."3.0.0"]]
+name = "cl_geometry_alt"
+target = "main+0x20add40"
+word = 0xf9420268
+kind = "observe"   # 2.0.1 main+0x1f67aa0: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "snapshot_device"
+target = "main+0x128ae0c"
+word = 0xd63f0100
+kind = "observe"   # 2.0.1 main+0x1144b6c: aligned listing 39/40, same word
+
+[[hooks."3.0.0"]]
+name = "region_bulk_begin"
+target = "main+0x1167d60"
+word = 0xd503237f
+kind = "observe"   # 2.0.1 main+0x10488e0: function entry; region_bulk_end at the same +0x1d4
+
+[[hooks."3.0.0"]]
+name = "region_bulk_end"
+target = "main+0x1167f34"
+word = 0xd65f0fff
+kind = "observe"   # 2.0.1 main+0x1048ab4: site window, same word
+
+[[hooks."3.0.0"]]
+name = "region_edit"
+target = "main+0x1164590"
+word = 0xd503237f
+kind = "observe"   # 2.0.1 main+0x10451fc: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "region_edit_consumed"
+target = "main+0x11615d4"
+word = 0xf9400328
+kind = "observe"   # 2.0.1 main+0x1042154: site window, same word
+
+[[hooks."3.0.0"]]
+name = "region_object_placed"
+target = "main+0x1914c0"
+word = 0xd001aa88
+kind = "observe"   # 2.0.1 main+0x17d320: aligned listing 36/40; x20/x23 use unchanged
+
+[[hooks."3.0.0"]]
+name = "region_object_remove_enter"
+target = "main+0x18e2ac"
+word = 0xd503237f
+kind = "observe"   # 2.0.1 main+0x17a1ac: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "region_object_remove_exit"
+target = "main+0x18e480"
+word = 0xaa1303e0
+kind = "observe"   # 2.0.1 main+0x17a380: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "snapshot_recompia_device"
+target = "main+0x128ba08"
+word = 0xd63f0260
+kind = "observe"   # 2.0.1 main+0x1145768: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "startup_render_resource"
+target = "main+0x96c97c"
+word = 0xb40000c8
+kind = "take_over"   # 2.0.1 main+0x8b1f7c: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "guide_native_fill"
+target = "main+0xfc11c8"
+word = 0xd503237f
+kind = "take_over"   # 2.0.1 main+0xec5de8: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "guide_map_entries"
+target = "main+0xfc137c"
+word = 0x51000509
+kind = "observe"   # 2.0.1 main+0xec5f9c: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "guide_part_filled"
+target = "main+0xfc1d94"
+word = 0xaa1303e0
+kind = "observe"   # 2.0.1 main+0xec69b4: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "guide_native_dismiss"
+target = "main+0xf691c0"
+word = 0xb9409008
+kind = "take_over"   # 2.0.1 main+0xe74780: function signature, same word
+
+[[hooks."3.0.0"]]
+name = "guide_prompt_builder"
+target = "main+0xf6a5ac"
+word = 0xd503237f
+kind = "take_over"   # 2.0.1 main+0xe75b6c: site window, same word

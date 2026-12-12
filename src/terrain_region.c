@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "terrain_region.h"
+#include "game_layout.h"
 #include "snapshot.h"
 #include "platform.h"
 #include <stdlib.h>
@@ -20,7 +21,7 @@ enum {
     STABLE_FRAMES = 8, MAP_MAX_CELLS = 128, PNG_BUDGET_US = 2000, HANDLES_PER_STEP = 128,
     OBJECT_COLLECTION = 0x6c050b0, OBJECT_INDICES = 0x18, OBJECT_CHUNKS = 0x320018,
     OBJECT_COUNT = 0x640020, OBJECT_CAPACITY = 0xc8000, OBJECT_RECORD_BYTES = 16,
-    OBJECT_POOL_BASE = 0x3561680, OBJECT_HEADS = 0x6000038, LIVE_RAW_BYTES = 128 * LIVE_PLANE * 3
+    OBJECT_HEADS = 0x6000038, LIVE_RAW_BYTES = 128 * LIVE_PLANE * 3
 };
 enum Point { BULK_BEGIN, BULK_END, EDIT, EDIT_CONSUMED, OBJECT_PLACED, OBJECT_REMOVE_ENTER, OBJECT_REMOVE_EXIT };
 typedef struct {
@@ -125,7 +126,7 @@ static uint64_t now_us(void) {
 
 
 static bool event_chunk(uint64_t collection, uint64_t pointer, unsigned *chunk) {
-    uint64_t pool = ptr(main_base + OBJECT_POOL_BASE);
+    uint64_t pool = ptr(main_base + G->object_pool);
     if (!collection || !pool || pointer < pool || (pointer-pool) % OBJECT_RECORD_BYTES ||
         (pointer-pool) / OBJECT_RECORD_BYTES >= OBJECT_CAPACITY) return false;
     unsigned record = (unsigned)((pointer-pool) / OBJECT_RECORD_BYTES);
@@ -202,14 +203,14 @@ static int observe(MtHookCtx *ctx, void *user) {
         break;
     }
     case OBJECT_PLACED: {
-        uint64_t world = ptr(main_base + 0x34efc98);
+        uint64_t world = ptr(main_base + G->world);
         unsigned chunk;
         if (world && event_chunk(ptr(world + OBJECT_COLLECTION), api->reg_get(ctx, 23), &chunk))
             queue_objects(world, chunk, true);
         break;
     }
     case OBJECT_REMOVE_ENTER:
-        removal.world = ptr(main_base + 0x34efc98);
+        removal.world = ptr(main_base + G->world);
         removal.valid = removal.world && ptr(removal.world + OBJECT_COLLECTION) == api->reg_get(ctx, 0) &&
                         event_chunk(api->reg_get(ctx, 0), api->reg_get(ctx, 1), &removal.chunk);
         break;
@@ -232,17 +233,17 @@ static const char *scope_reason;
 static uint8_t scope_stage;
 
 static bool get_scope(Scope *s) {
-    uint64_t game = ptr(main_base + 0x3561710), ui = ptr(main_base + 0x3561780);
-    uint64_t map = ui ? ptr(ui + 0x1200) : 0;
+    uint64_t game = ptr(main_base + G->game), ui = ptr(main_base + G->ui);
+    uint64_t map = ui ? ptr(ui + G->ui_renderer) : 0;
     uint8_t stage = 0;
     uint32_t available = 0;
     *s = (Scope){.map = map};
     scope_stage = 0;
     if (!game) { scope_reason = "no game state"; return false; }
     if (!map) { scope_reason = "no map object"; return false; }
-    if (!read_at(game + 0x18, &stage, 1)) { scope_reason = "stage unreadable"; return false; }
+    if (!read_at(game + G->game_stage, &stage, 1)) { scope_reason = "stage unreadable"; return false; }
     scope_stage = stage;
-    if (!read_at(game + 0x8c, &available, sizeof available) || !available) {
+    if (!read_at(game + G->game_permissions, &available, sizeof available) || !available) {
         scope_reason = "game not available"; return false;
     }
     if (!read_at(map + 0xc, &s->area, 1) || !read_at(map + 0xd, &s->layer, 1)) {
@@ -252,17 +253,17 @@ static bool get_scope(Scope *s) {
     if (s->area < 1) { scope_reason = "area zero"; return false; }
     if (s->layer < 1 || s->layer > 2) { scope_reason = "layer out of range"; return false; }
     if (!read_at(map + MAP_FLAGS, s->flags, sizeof s->flags)) { scope_reason = "map flags unreadable"; return false; }
-    if (!ptr(map + 0x63bd0) || !ptr(map + 0x63bd8)) { scope_reason = "map buffers missing"; return false; }
+    if (!ptr(map + G->map_record) || !ptr(map + G->map_record + 8)) { scope_reason = "map buffers missing"; return false; }
     s->ceiling = 128;
     if (s->layer == 2) {
         if (s->area != 3 && s->area != 5) { scope_reason = "second layer only checked in areas 3 and 5"; return false; }
-        uint64_t params = ptr(main_base + 0x36ca678);
+        uint64_t params = ptr(main_base + G->params);
         uint64_t table = params ? ptr(params + 0x18) : 0;
         s->ceiling = table ? word(table + (s->area == 5 ? 0x398 : 0x150)) & 255 : 0;
     }
-    s->world = ptr(main_base + 0x34efc98);
-    s->saved = ptr(main_base + 0x3561930);
-    s->mode = word(game + 0x24);
+    s->world = ptr(main_base + G->world);
+    s->saved = ptr(main_base + G->saved);
+    s->mode = G->game_mode ? word(game + G->game_mode) : 0;
     if (!s->world) { scope_reason = "no world"; return false; }
     if (!s->saved) { scope_reason = "no saved data"; return false; }
     if (!s->ceiling || s->ceiling > 128) { scope_reason = "ceiling out of range"; return false; }
@@ -280,7 +281,7 @@ static bool call(unsigned offset, MtCall *args) {
     return api->call_guest(main_base + offset, args) == MT_OK;
 }
 
-/* 0x6005b0 at cell (0,0) returns the first four-byte record.
+/* The map records function (2.0.1 main+0x6005b0) at cell (0,0) returns the first four-byte record.
    The 0x600684 slab view used at main+0x10479c0 starts eight bytes earlier. */
 /* AREA TEST BUILD: why the last begin_live attempt stopped, for the diagnostic line. */
 static const char *begin_reason;
@@ -288,10 +289,10 @@ static int16_t begin_bounds[4];
 static unsigned begin_explored, begin_override;
 
 static bool map_rect(const Scope *s, uint64_t *records, int *cell_x, int *cell_z, unsigned *cells) {
-    MtCall args = {.x = {s->saved + 0x4a5428, s->area, (uint64_t)s->layer << 32}};
+    MtCall args = {.x = {s->saved + G->saved_map_records, s->area, (uint64_t)s->layer << 32}};
     int16_t bounds[4];
     memset(begin_bounds, 0, sizeof begin_bounds);
-    if (!call(0x6005b0, &args) || !args.x[0]) { begin_reason = "no map records for this area"; return false; }
+    if (!call(G->map_records_fn, &args) || !args.x[0]) { begin_reason = "no map records for this area"; return false; }
     if (!read_at(args.x[0] + 0x40000, bounds, sizeof bounds)) { begin_reason = "map bounds unreadable"; return false; }
     memcpy(begin_bounds, bounds, sizeof bounds);
     int width = bounds[2] - bounds[0], height = bounds[3] - bounds[1];
@@ -372,7 +373,7 @@ static bool begin_live(const Scope *scope) {
     live_voxels = ptr(scope->world + VOXELS);
     live_table = ptr(scope->world + SLOT_TABLE);
     live_collection = ptr(scope->world + OBJECT_COLLECTION);
-    live_pool = ptr(main_base + OBJECT_POOL_BASE);
+    live_pool = ptr(main_base + G->object_pool);
     live_handle_end = live_collection ? word(live_collection + OBJECT_COUNT) : 0;
     if (!live_table || !live_voxels) { begin_reason = "voxel tables missing"; return false; }
     if (!live_collection || !live_pool || !live_handle_end || live_handle_end > OBJECT_CAPACITY) {
@@ -482,7 +483,7 @@ static void cancel_object_scan(void) {
 static void step_object_scan(const Scope *scope, uint64_t frame) {
     if (!audit_requested || frame < object_scan.next_frame || objects_pending()) return;
     uint64_t collection = ptr(scope->world + OBJECT_COLLECTION);
-    uint64_t pool = ptr(main_base + OBJECT_POOL_BASE);
+    uint64_t pool = ptr(main_base + G->object_pool);
     unsigned bound = collection ? word(collection + OBJECT_COUNT) : 0;
     unsigned rebuild = atomic_load(&rebuild_generation), events = atomic_load(&object_events);
     if (!collection || !pool || !bound || bound > OBJECT_CAPACITY) {
@@ -518,7 +519,7 @@ static void step_object_scan(const Scope *scope, uint64_t frame) {
     bool consistent = !atomic_load(&bulk_active) && rebuild == atomic_load(&rebuild_generation) &&
         events == atomic_load(&object_events) && !objects_pending() &&
         get_scope(&current) && same_scope(&current, scope) &&
-        ptr(scope->world + OBJECT_COLLECTION) == collection && ptr(main_base + OBJECT_POOL_BASE) == pool &&
+        ptr(scope->world + OBJECT_COLLECTION) == collection && ptr(main_base + G->object_pool) == pool &&
         word(collection + OBJECT_COUNT) == bound;
     unsigned changes = 0;
     if (consistent) {
@@ -539,7 +540,7 @@ typedef struct { uint64_t pointer; uint32_t count, flags; } ObjectHead;
 
 static bool read_chunk_objects(const Scope *scope, unsigned chunk, LiveObject **objects, size_t *count) {
     *objects = NULL; *count = 0;
-    uint64_t pool = ptr(main_base + OBJECT_POOL_BASE);
+    uint64_t pool = ptr(main_base + G->object_pool);
     uint64_t collection = ptr(scope->world + OBJECT_COLLECTION), slots = ptr(scope->world + SLOT_TABLE);
     uint16_t slot, after_slot;
     if (!pool || !collection || !slots || !read_at(slots + chunk*2, &slot, sizeof slot) || slot >= SLOT_COUNT)
@@ -575,7 +576,7 @@ static bool read_chunk_objects(const Scope *scope, unsigned chunk, LiveObject **
     if (!read_at(address, &after, sizeof after) || head.pointer != after.pointer || head.count != after.count ||
         !read_at(slots + chunk*2, &after_slot, sizeof after_slot) || slot != after_slot ||
         ptr(scope->world + SLOT_TABLE) != slots || ptr(scope->world + OBJECT_COLLECTION) != collection ||
-        ptr(main_base + OBJECT_POOL_BASE) != pool) goto failed;
+        ptr(main_base + G->object_pool) != pool) goto failed;
     if (*count > 1) qsort(local, *count, sizeof *local, live_object_order);
     *objects = local;
     return true;
@@ -700,7 +701,7 @@ static bool live_unchanged(const Scope *scope) {
            live_edits == atomic_load(&terrain_edits) &&
            ptr(scope->world + SLOT_TABLE) == live_table && ptr(scope->world + VOXELS) == live_voxels &&
            ptr(scope->world + OBJECT_COLLECTION) == live_collection &&
-           ptr(main_base + OBJECT_POOL_BASE) == live_pool &&
+           ptr(main_base + G->object_pool) == live_pool &&
            word(live_collection + OBJECT_COUNT) == live_handle_end;
 }
 
@@ -829,7 +830,7 @@ int terrain_region_init(const MtHost *host, MtMod *self, uint64_t base) {
         int result = api->hook(mod, points[i], observe, (void *)(uintptr_t)i);
         if (result != MT_OK) return result;
     }
-    qualified = word(base + 0x6005b0) == 0x12001c28;
+    qualified = word(base + G->map_records_fn) == 0x12001c28;
     log_line("LiveMap automatic capture %s", qualified ? "armed" : "unavailable on this host");
     return MT_OK;
 }

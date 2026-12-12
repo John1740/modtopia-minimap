@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "map_guide.h"
 #include "triage.h"
+#include "game_layout.h"
 
 #include <inttypes.h>
 #include <math.h>
@@ -8,30 +9,32 @@
 #include <stdatomic.h>
 #include <stdio.h>
 
+/* Game addresses and offsets for the running version (game_layout.c). */
+#define UI_MANAGER (G->ui)
+#define TABLE_MANAGER (G->table)
+#define INPUT_MANAGER (G->input)
+#define GUIDE_VTABLE (G->vt_guide)
+#define GUIDE_FILL (G->guide_fill)
+#define GUIDE_LAYOUT (G->guide_layout)
+#define PART_FILL (G->part_fill)
+#define PART_MEASURE (G->part_measure)
+#define PART_PAIR_FILL (G->part_pair_fill)
+#define PART_PAIR_MEASURE (G->part_pair_measure)
+#define PART_REPLACE (G->part_replace)
+#define PART_PANE_VISIBLE (G->pane_visible)
+#define PART_LOOKUP (G->part_lookup)
+#define PART_ICON (G->part_icon)
+#define PART_TEXT (G->part_text)
+#define PART_POSITION (G->part_position)
+#define PART_SHOW (G->part_show)
+#define GUEST_ALLOC (G->guest_alloc)
+#define GUEST_ALLOC_TAG (G->alloc_tag)
+#define WIDGET_DISMISS (G->widget_dismiss)
+
 enum {
-    UI_MANAGER = 0x3561780,
-    TABLE_MANAGER = 0x35618f0,
-    INPUT_MANAGER = 0x3561718,
-    GUIDE_VTABLE = 0x3333740, /* Factory type 1, constructor main+0xec4cd4. */
-    GUIDE_FILL = 0xec5de0,
-    GUIDE_LAYOUT = 0xec54a0,
     GUIDE_ENTRIES = 0xb0,
     GUIDE_ENTRY_SIZE = 0x360,
-    PART_FILL = 0xec6800,
-    PART_MEASURE = 0xec6640,
-    PART_PAIR_FILL = 0xec6ca0,
-    PART_PAIR_MEASURE = 0xec6f00,
-    PART_REPLACE = 0xa708b0,
-    PART_PANE_VISIBLE = 0xa7b720,
-    PART_LOOKUP = 0xa6f92c,
-    PART_ICON = 0xa7dbcc,
-    PART_TEXT = 0xf35f20,
-    PART_POSITION = 0xa7a280,
-    PART_SHOW = 0xa70ad8,
-    GUEST_ALLOC = 0x2747930,
-    GUEST_ALLOC_TAG = 0x34aa6a0,
     SCRATCH_SIZE = 64,
-    WIDGET_DISMISS = 0xe74780,
     PAUSE_SET = 33,
     GUIDE_SLOTS = 6,
     SWITCH_B_INDEX = 7, /* Game action table code, separate from the pad bit. */
@@ -113,7 +116,7 @@ static bool guide_state(uint64_t widget, unsigned *phase, uint8_t *pending) {
 static uint64_t native_lookup(uint64_t object, unsigned method, uint32_t argument) {
     uint64_t vtable = object ? pointer_at(object) : 0;
     uint64_t target = vtable ? pointer_at(vtable + method) : 0;
-    if (target < base + 0x1000 || target >= base + 0x2749480 || (target & 3)) return 0;
+    if (target < base + 0x1000 || target >= base + G->text_end || (target & 3)) return 0;
     MtCall call = {.x = {object, argument}};
     return host->call_guest(target, &call) == MT_OK ? call.x[0] : 0;
 }
@@ -130,11 +133,11 @@ static uint16_t close_guide_id(void) {
     const uint64_t input = pointer_at(base + INPUT_MANAGER);
     uint32_t table_count;
     uint64_t actions[2];
-    if (!manager || !input || !read_at(manager + 0x2b70, &table_count, sizeof table_count) ||
-        table_count <= 0x20a || !read_at(input + 0xcd8, actions, sizeof actions) ||
+    if (!manager || !input || !read_at(manager + G->table_count, &table_count, sizeof table_count) ||
+        table_count <= G->guide_table_count || !read_at(input + G->input_actions, actions, sizeof actions) ||
         !actions[0] || actions[1] <= actions[0] || actions[1] - actions[0] > 0x10000) return 0;
     uint16_t ids[GUIDE_SLOTS];
-    const uint64_t set = table_record(manager, 0x1048, PAUSE_SET);
+    const uint64_t set = table_record(manager, G->guide_table, PAUSE_SET);
     if (!read_at(set, ids, sizeof ids)) return 0;
 
     /* Use the pause menu's existing B entry, including its localized text and
@@ -142,10 +145,10 @@ static uint16_t close_guide_id(void) {
     uint16_t close_id = 0;
     for (unsigned i = 0; i < GUIDE_SLOTS; ++i) {
         if (!ids[i] || ids[i] > 399) continue;
-        const uint64_t record = table_record(manager, 0x1050, ids[i]);
+        const uint64_t record = table_record(manager, G->guide_rows, ids[i]);
         uint16_t action;
         uint8_t button;
-        if (!read_at(record, &action, sizeof action) || action > 0x1ff || action == 0xff ||
+        if (!record || !read_at(record + G->guide_row_action, &action, sizeof action) || action > 0x1ff || action == 0xff ||
             action >= (actions[1] - actions[0]) / 4 ||
             !read_at(actions[0] + action * 4u, &button, sizeof button) ||
             button != SWITCH_B_INDEX) continue;
@@ -368,7 +371,7 @@ static uint16_t action_for_button(const uint32_t *rows, size_t count, unsigned b
 static bool find_actions(const GuideControl *controls, unsigned count, uint16_t actions[GUIDE_SLOTS][2]) {
     const uint64_t input = pointer_at(base + INPUT_MANAGER);
     uint64_t span[2];
-    if (!input || !read_at(input + 0xcd8, span, sizeof span) || !span[0] || span[1] <= span[0])
+    if (!input || !read_at(input + G->input_actions, span, sizeof span) || !span[0] || span[1] <= span[0])
         return false;
     uint32_t rows[0x200];
     size_t row_count = (span[1] - span[0]) / sizeof rows[0];

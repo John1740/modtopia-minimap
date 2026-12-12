@@ -2,6 +2,7 @@
 /* Optional read-only tracing. No guest calls/writes and no rejection of draws.
    Address matches are evidence of shared values, not proof of ownership. */
 #include "trace.h"
+#include "game_layout.h"
 #include "lifetime.h"
 #include <stdatomic.h>
 #include <stdio.h>
@@ -53,7 +54,7 @@ void trace_frame(uint64_t frame) {
     }
 }
 void trace_queue(uint64_t owner,uint64_t description,uint64_t data,uint64_t count,uint64_t caller) {
-    if(caller<base+0xf63580||caller>=base+0xf67014||count>=4096||!data||data>UINT64_MAX-count*0x70)return;
+    if(caller<base+G->map_call_begin||caller>=base+G->map_call_end||count>=4096||!data||data>UINT64_MAX-count*0x70)return;
     lifetime_queue(owner,data+count*0x70,description);
     if(!atomic_load(&enabled))return;
     Queue q={.frame=atomic_load(&frame_now),.owner=owner,.description=description,.destination=data+count*0x70,.caller=caller};
@@ -87,7 +88,7 @@ int trace_hook(MtHookCtx *ctx,void *user) {
         memset(&current,0,sizeof current);current.frame=f;current.stack=sp;current.widget=host->reg_get(ctx,0);current.caller=host->reg_get(ctx,30);current.icon=host->reg_get(ctx,4);
         /* These two verified callers pass through the actor-list routine.
            Other helper callers remain unclassified, not guessed Pokemon. */
-        if(current.caller==base+0xf65a78||current.caller==base+0xf657b8){
+        if(current.caller==base+G->levels_return_a||current.caller==base+G->trace_helper_b){
             uint16_t handle=0;current.actor_valid=read_at(sp+0xc,&handle,2);current.handle=handle;current.species=host->reg_get(ctx,19);
         }
     }else if(kind==0){

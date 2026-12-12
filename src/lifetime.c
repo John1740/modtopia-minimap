@@ -2,6 +2,7 @@
 /* Bounded texture ownership tracking. No guest writes, dispatch or crash injection.
    Bounded history; stale/ambiguous attribution is explicitly labelled. */
 #include "lifetime.h"
+#include "game_layout.h"
 #include "overlay.h"
 #include "native_cache.h"
 #include "combined.h"
@@ -132,7 +133,7 @@ int lifetime_hook(MtHookCtx *ctx,void *user){
     }else if(kind==11){
         uint64_t address=host->reg_get(ctx,8),context=host->reg_get(ctx,19),header[2]={0};
         if(!consuming.map||consuming.frame!=f||sp>UINT64_MAX-0x140||sp+0x140!=consuming.stack||
-           ptr(sp+0x70)!=base+0xebedd8||ptr(ptr(consuming.owner+0xb8)+8)!=context||
+           ptr(sp+0x70)!=base+G->lifetime_consume_caller||ptr(ptr(consuming.owner+0xb8)+8)!=context||
            !rd(address,header,sizeof header)||(uint32_t)header[0]!=0)return MT_CONTINUE;
         uint64_t token=ptr(context+0x418);
         if(!lock())return MT_CONTINUE;Bind b=binds[(token>>5)&127];

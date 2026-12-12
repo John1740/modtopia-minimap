@@ -1268,6 +1268,9 @@ int main(int argc, char **argv) {
         } else if (!strcmp(argv[3], "missing-build")) {
             h.game_build_id = NULL;
             expected = "main build ID missing";
+        } else if (!strcmp(argv[3], "mixed-version")) {
+            h.game_version = "3.0.0"; /* a 3.0.0 version string with the 2.0.1 image */
+            expected = "unexpected main build ID";
         } else if (!strcmp(argv[3], "wrong-game")) {
             h.game_version = "1.0.5";
             expected = "expected game version 2.0.1";

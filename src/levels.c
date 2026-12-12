@@ -2,6 +2,7 @@
    Relax only the layer comparison for a correlated Pokemon marker. The native
    spatial helper still executes its exploration checks and normal return path. */
 #include "levels.h"
+#include "game_layout.h"
 #include "overlay.h"
 #include "support.h"
 #include <stdatomic.h>
@@ -23,7 +24,7 @@ void levels_actor(MtHookCtx *ctx,uint64_t widget,uint16_t handle,bool allowed){
 }
 void levels_entry(MtHookCtx *ctx){
  marker=(Marker){0};Actor a=actor;actor.valid=false;
- if(!a.valid||host->reg_get(ctx,30)!=base+0xf65a78)return;
+ if(!a.valid||host->reg_get(ctx,30)!=base+G->levels_return_a)return;
  uint64_t sp=host->reg_get(ctx,MT_REG_SP),arg=host->reg_get(ctx,0),map_ref=0,map=0,widget=0;uint16_t handle=0;
  if(sp<0x110||sp>UINT64_MAX-0xc||sp!=a.stack||host->reg_get(ctx,19)!=a.id||
     arg>UINT64_MAX-8||!rd(sp+0xc,&handle,2)||handle!=a.handle||
@@ -36,8 +37,8 @@ int levels_hook(MtHookCtx *ctx,void *user){
  if(!m.valid)return MT_CONTINUE;
  uint64_t sp=host->reg_get(ctx,MT_REG_SP),saved_return=0;uint8_t area=0,selected=0;
  if(sp>UINT64_MAX-0x110||sp+0x110!=m.stack||host->reg_get(ctx,19)!=m.map||
-    host->reg_get(ctx,20)!=m.stack-0x68||host->reg_get(ctx,30)!=base+0x1045824||
-    !rd(sp+8,&saved_return,8)||saved_return!=base+0xf665f4||
+    host->reg_get(ctx,20)!=m.stack-0x68||host->reg_get(ctx,30)!=base+G->levels_return_b||
+    !rd(sp+8,&saved_return,8)||saved_return!=base+G->levels_saved_return||
     m.map>UINT64_MAX-0xd||!rd(m.map+0xc,&area,1)||!rd(m.map+0xd,&selected,1)||
     host->reg_get(ctx,8)!=selected||!overlay_pokemon_levels_allowed(m.widget)){
   atomic_fetch_add(&declined,1);return MT_CONTINUE;

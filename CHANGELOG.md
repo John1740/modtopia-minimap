@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.3
+
+- Support Pokopia 3.0.0. This release needs game 3.0.0: on 2.0.1, keep using 0.4.2.
+- Works around Recompia (0.25.3) building mod hooks for game 2.0.1 on a 3.0.0 game. Once Recompia fixes this, the package keeps working without an update.
+- On Recompia's in-game Settings page, *Show all Pokemon* and *Open full map with L + R* are missing on 3.0.0 because of a Recompia bug. Change them in the launcher's Mods page.
+- This remains a beta.
+
 ## 0.4.2
 
 - The block-by-block map now works in every area, not only the first five.

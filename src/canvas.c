@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "canvas.h"
+#include "game_layout.h"
 #include "support.h"
 #include "native_cache.h"
 #include "combined.h"
@@ -97,7 +98,7 @@ static int observe(MtHookCtx *ctx, void *user) {
     unsigned reg = kind == CONSTRUCTED ? 22 : kind == PUBLISHED ? 20 :
                    (kind == CLOSE_ENTRY || kind == CLOSE_REQUEST) ? 0 : kind == REMOVE_DISPATCH ? 21 :
                    kind == DELETE_TAIL ? 2 : 19;
-    if (kind == REMOVE_DISPATCH && host->reg_get(ctx, 8) != base + 0xebe6fc) return MT_CONTINUE;
+    if (kind == REMOVE_DISPATCH && host->reg_get(ctx, 8) != base + G->canvas_remove_dispatch) return MT_CONTINUE;
     uint64_t owner = host->reg_get(ctx, reg);
     if (!owner) return MT_CONTINUE;
     if (kind == DELETE_TAIL) native_cache_forget(owner);
@@ -119,7 +120,7 @@ static int observe(MtHookCtx *ctx, void *user) {
     } else if (c) {
         switch (kind) {
         case PUBLISHED: {
-            uint64_t registry = host->reg_get(ctx, 25), manager = ptr(base + 0x3561780);
+            uint64_t registry = host->reg_get(ctx, 25), manager = ptr(base + G->ui);
             bool found;
             if (!manager || !registry || ptr(manager + 0x10f0) != registry ||
                 !registry_contains(registry, owner, &found)) {
@@ -181,7 +182,7 @@ static int observe(MtHookCtx *ctx, void *user) {
             break;
         case REMOVE_DISPATCH:
             ++state.removes;
-            event("native-removal-dispatch", c, base + 0x1039d5c, 0);
+            event("native-removal-dispatch", c, base + G->canvas_remove_label, 0);
             break;
         case DELETE_TAIL:
             ++state.deletes;
@@ -230,7 +231,7 @@ void canvas_reset(uint64_t owner, uint64_t caller, bool direct) {
 /* Strict subset of abde00's indexed selection. Reject the native fallback
    bucket and absence of either the player group or its first canvas. */
 static CanvasSelection select_owner(unsigned player) {
-    CanvasSelection s = {.manager = ptr(base + 0x3561780), .player = player};
+    CanvasSelection s = {.manager = ptr(base + G->ui), .player = player};
     uint64_t groups[2];
     if (player > 1 || !s.manager || !read_at(s.manager + 0x18, groups, sizeof groups) ||
         !groups[0] || groups[1] <= 3)
@@ -242,7 +243,7 @@ static CanvasSelection select_owner(unsigned player) {
     unsigned index = player ? counts[0] : 0;
     if (!list || !read_at(list, header, sizeof header) || !header[0] || index >= header[1]) return s;
     s.owner = ptr(header[0] + index * 8);
-    if (!s.owner || ptr(s.owner) != base + 0x3333078) { s.owner = 0; return s; }
+    if (!s.owner || ptr(s.owner) != base + G->vt_canvas_owner) { s.owner = 0; return s; }
     s.reference = ptr(s.owner + 0x38);
     uint16_t type = 0;
     if (!read_at(s.reference, &type, sizeof type) || type != 3) s.owner = 0;
@@ -291,7 +292,7 @@ CanvasSelection canvas_update(uint64_t widget, bool wanted, bool may_open, uint6
     }
     MtCall player = {0};
     player.x[0] = widget + 0x30;
-    int selected = host->call_guest(base + 0xa6fd58, &player);
+    int selected = host->call_guest(base + G->canvas_player, &player);
     if (selected == MT_OK && (uint32_t)player.x[0] < 2)
         s = select_owner((unsigned)player.x[0]);
     if (!lock()) return (CanvasSelection){0};
@@ -339,7 +340,7 @@ CanvasSelection canvas_update(uint64_t widget, bool wanted, bool may_open, uint6
 
         MtCall open = {0};
         open.x[0] = s.owner;
-        int result = host->call_guest(base + 0xe75028, &open);
+        int result = host->call_guest(base + G->canvas_open, &open);
         if (!lock()) { loss(); return (CanvasSelection){0}; }
         state.opening = false;
         c = find(s.owner);

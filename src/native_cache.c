@@ -2,6 +2,7 @@
 /* Beta native storage/ownership retained; no eviction or frees.
    Entry cutoff is conservative, not a proof of reset exclusion or residency. */
 #include "native_cache.h"
+#include "game_layout.h"
 #include "lifetime.h"
 #include "trace.h"
 #include "combined.h"
@@ -63,12 +64,12 @@ static void issue(const char *reason,uint64_t owner,uint64_t a,uint64_t b) {
 static int allocation(MtHookCtx *ctx,void *user) {
     (void)user;
     if(allocating || atomic_load(&disable_expansion) ||
-       host->reg_get(ctx,30)!=base+0x1031d10 || host->reg_get(ctx,1)!=3 ||
+       host->reg_get(ctx,30)!=base+G->nc_constructed_return || host->reg_get(ctx,1)!=3 ||
        host->reg_get(ctx,2)!=ORIGINAL_SIZE || host->reg_get(ctx,3)!=16) return MT_CONTINUE;
     uint32_t tag=0;
     if(!rd(host->reg_get(ctx,4),&tag,4)||tag!=0x35) return MT_CONTINUE;
     uint64_t callback=0;
-    if(!rd(base+0x36d6ef0,&callback,8)||callback) {
+    if(!rd(base+G->nc_callback,&callback,8)||callback) {
         atomic_fetch_add(&fallbacks,1); issue("unsupported-allocation-callback",0,callback,0);
         return MT_CONTINUE;
     }
@@ -83,7 +84,7 @@ static int allocation(MtHookCtx *ctx,void *user) {
     call.x[2]=EXPANDED_SIZE;
     atomic_fetch_add(&attempts,1);
     allocating=true;
-    int result=host->call_guest(base+0x1121ee8,&call);
+    int result=host->call_guest(base+G->guest_alloc_call,&call);
     allocating=false;
     if(result!=MT_OK) {
         /* Outcome not assumed pre-dispatch: never publish/free this result.
@@ -163,7 +164,7 @@ static int constructed(MtHookCtx *ctx,void *user) {
 static int consume(MtHookCtx *ctx,void *user) {
     (void)user;
     uint64_t owner=host->reg_get(ctx,0), request=host->reg_get(ctx,1);
-    if(host->reg_get(ctx,30)!=base+0x103c3ec) return MT_CONTINUE;
+    if(host->reg_get(ctx,30)!=base+G->nc_consume_return) return MT_CONTINUE;
     if(!lock()) {if(!atomic_fetch_add(&skips,1)){atomic_store(&notice,true);atomic_store(&incident_pending,true);}return MT_HANDLED;}
     Canvas *c=find(owner);
     if(!c) {unlock();combined_admit(owner,request,host->reg_get(ctx,MT_REG_SP),true);return MT_CONTINUE;}

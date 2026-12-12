@@ -29,9 +29,13 @@ This is a beta intended for testing.
 Link Play was tested in earlier releases on Pokopia Native on Windows; this beta needs retesting.
 Please report what works and what does not on your setup.
 
-Requires **Modtopia >=0.6.2 and <1.0.0** and the supported **Pokopia 2.0.1**
-game build.
+Requires **Modtopia >=0.6.2 and <1.0.0** and **Pokopia 3.0.0**.
+For Pokopia 2.0.1, use Minimap **0.4.2**.
 Hosts without Modtopia cannot load this native plugin.
+
+**Recompia on 3.0.0:** *Show all Pokemon* and *Open full map with L + R* are
+missing from Recompia's in-game Settings page because of a Recompia bug; change
+them in the launcher's Mods page.
 
 **Linux with comma-decimal locales:** use Recompia **0.23.0 or newer**, which fixes
 decimal settings failing to load or save correctly.

@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "overlay.h"
+#include "game_layout.h"
 #include "snapshot.h"
 #include "terrain_region.h"
 #include "triage.h"
@@ -68,10 +69,10 @@ static int map_hook(MtHookCtx *ctx, void *user) {
             float anchor[2], v9[4], v10[4]; const float *point=NULL;
             /* These two native callers retain their world anchors in v9/v10.
                Read only; the heading offset is already in the request centre. */
-            if ((caller==main_base+0xf6455c || caller==main_base+0xf663e8) &&
+            if ((caller==main_base+G->map_cone_caller || caller==main_base+G->map_full_caller) &&
                 MT_HOST_HAS(host,vreg_get) && host->vreg_get &&
                 host->vreg_get(ctx,9,v9)==MT_OK && host->vreg_get(ctx,10,v10)==MT_OK) {
-                bool cone=caller==main_base+0xf6455c;
+                bool cone=caller==main_base+G->map_cone_caller;
                 anchor[0]=cone?v10[0]:v9[0]; anchor[1]=cone?v9[0]:v10[0]; point=anchor;
             }
             if (count < 4096 && data && data <= UINT64_MAX-count*0x70)
@@ -160,20 +161,20 @@ static int check_start(const MtHost *h, MtMod *mod) {
     REQUIRE_HOST_MEMBER(config_string);
 #undef REQUIRE_HOST_MEMBER
 
-    if (!h->game_version || strcmp(h->game_version, "2.0.1"))
-        return reject_start(h, mod, MT_ERR_VERSION, "expected game version 2.0.1");
+    if (!h->game_version || (strcmp(h->game_version, "2.0.1") && strcmp(h->game_version, "3.0.0")))
+        return reject_start(h, mod, MT_ERR_VERSION, "expected game version 2.0.1 or 3.0.0");
     if (!h->game_build_id)
         return reject_start(h, mod, MT_ERR_VERSION, "main build ID missing");
 
     /* Native exposes the 20-byte ID. Recompia exposes the complete 32-byte
        NSO field. Accept the exact image with or without its zero padding. */
-    const char *id = h->game_build_id;
-    if (strcmp(id, "76a489f3bd3642fa5e18bd83d32c98bacc5f7d0e") &&
-        strcmp(id, "76a489f3bd3642fa5e18bd83d32c98bacc5f7d0e000000000000000000000000")) {
+    const GameLayout *layout = game_layout_find(h->game_version, h->game_build_id);
+    if (!layout) {
         char reason[128];
-        snprintf(reason, sizeof reason, "unexpected main build ID %.64s", id);
+        snprintf(reason, sizeof reason, "unexpected main build ID %.64s", h->game_build_id);
         return reject_start(h, mod, MT_ERR_VERSION, reason);
     }
+    game_layout_use(layout);
     return MT_OK;
 }
 
@@ -250,6 +251,6 @@ MT_EXPORT int mod_init(const MtHost *h, MtMod *mod) {
     if (result != MT_OK) return result;
     result = host->subscribe(mod, "FrameStart", MT_PRIORITY_LOW, frame, NULL);
     if (result != MT_OK) return reject_start(h, mod, result, "FrameStart subscription refused by host");
-    host->log(mod,MT_LOG_INFO,"Minimap 0.4.2 beta loaded; press M (or L + R) outdoors for the full map; extended troubleshooting is opt-in.");
+    {char line[160];snprintf(line,sizeof line,"Minimap 0.4.3 beta loaded for game %s; press M (or L + R) outdoors for the full map; extended troubleshooting is opt-in.",G->version);host->log(mod,MT_LOG_INFO,line);}
     return MT_OK;
 }
