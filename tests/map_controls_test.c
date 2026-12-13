@@ -26,6 +26,24 @@ int main(void) {
     m = map_pad_motion(&pad, 0, false);
     assert(near(m.x, -.7071068f) && near(m.z, -.7071068f));
 
+    /* The right stick pans too: full tilt is full speed, stick up is map up,
+       a small tilt is ignored, and the D-pad plus the stick never go faster. */
+    pad = (MtPad){.rx = 32767};
+    m = map_pad_motion(&pad, 0, false);
+    assert(near(m.x, 1) && near(m.z, 0));
+    pad = (MtPad){.ry = 32767};
+    m = map_pad_motion(&pad, 0, false);
+    assert(near(m.x, 0) && near(m.z, -1));
+    pad = (MtPad){.rx = 3000, .ry = -3000};
+    m = map_pad_motion(&pad, 0, false);
+    assert(m.x == 0 && m.z == 0);
+    pad = (MtPad){.buttons = MT_PAD_RIGHT, .rx = 32767};
+    m = map_pad_motion(&pad, 0, false);
+    assert(near(m.x, 1) && near(m.z, 0));
+    pad = (MtPad){.buttons = MT_PAD_DOWN, .rx = 32767};
+    m = map_pad_motion(&pad, 0, false);
+    assert(near(m.x * m.x + m.z * m.z, 1));
+
     /* Centring clamps to the nearest view that stays inside the captured area. */
     float c[2] = {.02f, .5f};
     map_clamp(c, 1.0f, 1.0f);            /* whole map visible: only the middle fits */
@@ -46,6 +64,6 @@ int main(void) {
     assert(zoom > 1);
     map_move(centre, &zoom, 1, (MapMotion){0, 0, 0, true, false}, .05f);
     assert(zoom == 1 && centre[0] == .5f);
-    puts("Full-map controls: Y centre, D-pad-only panning, clamped centring: PASS");
+    puts("Full-map controls: Y centre, D-pad and right-stick panning, clamped centring: PASS");
     return 0;
 }

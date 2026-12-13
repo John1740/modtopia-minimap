@@ -11,6 +11,8 @@ enum {
     MAP_ACTION_BUTTONS = MAP_PAN_BUTTONS | MAP_SHOULDERS | MT_PAD_B | MT_PAD_X | MT_PAD_Y
 };
 
+#define MAP_STICK_DEAD_ZONE .2f
+
 typedef struct {
     float x, z, zoom;
     bool fit, centre;
@@ -25,11 +27,20 @@ static inline MapMotion map_pad_motion(const MtPad *pad, uint32_t pressed, bool 
     unsigned buttons = pad->buttons;
     float x = (int)!!(buttons & MT_PAD_RIGHT) - (int)!!(buttons & MT_PAD_LEFT);
     float z = (int)!!(buttons & MT_PAD_DOWN) - (int)!!(buttons & MT_PAD_UP);
-    /* Only the D-pad pans: the left stick stays with the player, so they can walk
-       while the map is open. */
-    if (x != 0 && z != 0) {
-        x *= .7071068f;
-        z *= .7071068f;
+    /* The D-pad and the right stick pan (the host's camera keys reach the map
+       through the right stick); the left stick stays with the player, so they
+       can walk while the map is open. Stick up is +y, the map's up is -z. */
+    float sx = pad->rx / 32767.0f, sz = -pad->ry / 32767.0f;
+    float tilt = sqrtf(sx * sx + sz * sz);
+    if (tilt > MAP_STICK_DEAD_ZONE) {
+        float scale = fminf(1.0f, (tilt - MAP_STICK_DEAD_ZONE) / (1.0f - MAP_STICK_DEAD_ZONE)) / tilt;
+        x += sx * scale;
+        z += sz * scale;
+    }
+    float length = sqrtf(x * x + z * z);
+    if (length > 1.0f) {
+        x /= length;
+        z /= length;
     }
     float zoom = opening_chord ? 0
         : (int)!!(buttons & MT_PAD_R) - (int)!!(buttons & MT_PAD_L);

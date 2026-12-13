@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.5
+
+- The right stick also pans the full map. On Recompia that includes the arrow keys, which move the camera by default; on Pokopia Native the arrow keys are already the D-pad.
+- While the full map is open, the right stick and the arrow keys no longer turn the camera. Mouse look keeps working.
+- This remains a beta.
+
 ## 0.4.4
 
 - One package for Pokopia 3.0.0 and 2.0.1 again. On Recompia with game 3.0.0, it needs Recompia 0.25.4 or newer, which builds mod hooks for 3.0.0; on older versions the minimap stays off.

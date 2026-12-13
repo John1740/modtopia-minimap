@@ -57,6 +57,9 @@ it is off by default.
 
 Press **M**, or **L + R** together on a controller, while outdoors to open the full map;
 press M again (or B) to close it. The game keeps running.
+Pan with the D-pad or the right stick (on Recompia also the arrow keys, which are
+bound to the right stick); while the map is open they don't turn the camera, but the
+mouse still does.
 
 | Whole island (Fit map) | Zoomed in |
 | --- | --- |

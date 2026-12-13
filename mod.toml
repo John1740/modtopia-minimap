@@ -1,6 +1,6 @@
 id = "minimap"
 name = "Minimap"
-version = "0.4.4"
+version = "0.4.5"
 authors = ["John"]
 description = "Adds a minimap to the HUD and a full map you can open in game (M or L + R). Shows a detailed block-by-block view of your island that updates as you build, or the game's own map."
 license = "MIT"

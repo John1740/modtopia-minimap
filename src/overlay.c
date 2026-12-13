@@ -94,7 +94,7 @@ static struct {
     bool snapshot_open, snapshot_key, full_map_enabled, block_minimap;
     unsigned snapshot_generation;
     uint32_t previous_pad_buttons, blocked_pad_buttons, pad_release;
-    bool blocked_left_stick, pad_checked, pad_supported, opening_chord, map_guide_shown;
+    bool blocked_right_stick, pad_checked, pad_supported, opening_chord, map_guide_shown;
     double map_motion_time;
     float snapshot_zoom, snapshot_center[2];
     bool centre_pending; /* Y: centre on the player at the next map draw */
@@ -841,13 +841,13 @@ static bool read_map_pad(MtPad *pad) {
     return state.pad_supported && host->pad_read(state.mod, 0, pad) == MT_OK;
 }
 
-static bool block_map_pad(uint32_t buttons, bool left_stick) {
+static bool block_map_pad(uint32_t buttons, bool right_stick) {
     if (!state.pad_supported) return false;
-    if (buttons == state.blocked_pad_buttons && left_stick == state.blocked_left_stick) return true;
-    const MtPad mask = {.buttons = buttons, .lx = left_stick ? 1 : 0};
-    if (state.host->pad_block(state.mod, 0, buttons || left_stick ? &mask : NULL) != MT_OK) return false;
+    if (buttons == state.blocked_pad_buttons && right_stick == state.blocked_right_stick) return true;
+    const MtPad mask = {.buttons = buttons, .rx = right_stick ? 1 : 0};
+    if (state.host->pad_block(state.mod, 0, buttons || right_stick ? &mask : NULL) != MT_OK) return false;
     state.blocked_pad_buttons = buttons;
-    state.blocked_left_stick = left_stick;
+    state.blocked_right_stick = right_stick;
     return true;
 }
 
@@ -937,23 +937,26 @@ void overlay_frame(uint64_t frame) {
     }
     visible = can_open && state.active && snapshot_visible();
     bool capture_pad = visible && have_pad;
-    bool pad_blocked = block_map_pad(capture_pad ? MAP_ACTION_BUTTONS : state.pad_release, false);
+    /* The right stick pans while the map is open, so the camera keys (and a
+       controller's right stick) stop turning the camera; the hosts turn the
+       camera with the mouse directly, not through the stick, so mouse look stays. */
+    bool pad_blocked = block_map_pad(capture_pad ? MAP_ACTION_BUTTONS : state.pad_release, capture_pad);
     if (visible) {
         double now = motion_clock();
         float dt = state.map_motion_time ? (float)(now - state.map_motion_time) : 0;
         state.map_motion_time = now;
         bool keyboard_fallback = !state.pad_supported;
         if ((capture_pad && pad_blocked) || keyboard_fallback) {
-            /* The game's own buttons only, so the guide pills always match; a keyboard
-               reaches them through the host's own bindings. Arrow keys etc. are read
-               directly only on a host that cannot report the controller. */
+            /* The game's own buttons and the right stick, so the guide pills always
+               match; a keyboard reaches them through the host's own bindings. Arrow
+               keys etc. are read directly only on a host that cannot report the controller. */
             MapMotion motion = keyboard_fallback ? keyboard_motion() :
                 map_pad_motion(&pad, pressed, state.opening_chord);
             if (motion.centre) state.centre_pending = true;
             map_move(state.snapshot_center, &state.snapshot_zoom, snapshot_span(), motion, dt);
         }
         if (!state.map_guide_shown && (pad_blocked || keyboard_fallback)) {
-            notice = !keyboard_fallback ? "Map: D-pad pan, L/R zoom, X fit, Y find me, B close"
+            notice = !keyboard_fallback ? "Map: D-pad or right stick pan, L/R zoom, X fit, Y find me, B close"
                               : "Map: Arrow keys pan, Page Up/Down zoom, Home fit, M close";
             controls_notice = true;
             state.map_guide_shown = true;

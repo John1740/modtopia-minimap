@@ -251,6 +251,6 @@ MT_EXPORT int mod_init(const MtHost *h, MtMod *mod) {
     if (result != MT_OK) return result;
     result = host->subscribe(mod, "FrameStart", MT_PRIORITY_LOW, frame, NULL);
     if (result != MT_OK) return reject_start(h, mod, result, "FrameStart subscription refused by host");
-    {char line[160];snprintf(line,sizeof line,"Minimap 0.4.4 beta loaded for game %s; press M (or L + R) outdoors for the full map; extended troubleshooting is opt-in.",G->version);host->log(mod,MT_LOG_INFO,line);}
+    {char line[160];snprintf(line,sizeof line,"Minimap 0.4.5 beta loaded for game %s; press M (or L + R) outdoors for the full map; extended troubleshooting is opt-in.",G->version);host->log(mod,MT_LOG_INFO,line);}
     return MT_OK;
 }
